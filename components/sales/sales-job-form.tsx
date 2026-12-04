@@ -40,7 +40,7 @@ import { oilLabel } from "@/lib/utils/oil-labels";
 import { createVehicle, getCustomerVehicles, searchVehicles } from "@/lib/actions/vehicles";
 import { VehicleFormDialog } from "@/components/customers/vehicle-form-dialog";
 import { isVehicleFreeGreaseEligible, vehicleFreeGreaseUntil } from "@/lib/utils/free-grease";
-import { matchEngines } from "@/lib/utils/engine-match";
+import { shortlistEngines } from "@/lib/utils/engine-match";
 import { isFreeOilChangeEligible } from "@/lib/utils/free-oil-change";
 import { costBucketFor } from "@/lib/utils/cost-bucket";
 import type { VolumeTierRow } from "@/lib/utils/oil-tier";
@@ -85,6 +85,7 @@ import {
   lineItemsTaxableSubTotal,
   newLineItem,
   oilLineItem,
+  oilLineDescription,
   packageLineItems,
   type LineItem,
 } from "./sales-line-items";
@@ -248,7 +249,7 @@ const isSoldOil = (it: LineItem) =>
   !it.package_group && !it.auto_fee && !it.is_customer_supplied && Number(it.unit_price) >= 0;
 
 /** A standalone oil line at the regular rate (not extra oil). */
-const isPlainOilLine = (it: LineItem) => Boolean(it.oil_type_id) && !it.is_extra_oil && isSoldOil(it);
+const isPlainOilLine = (it: LineItem) => Boolean(it.oil_type_id) && !it.is_extra_oil && it.oil_container !== "retail" && isSoldOil(it);
 
 /** Description prefix for the $0 line item that represents the free-grease offer. */
 const FREE_GREASE_LINE_DESC = "Free Grease (offer)";
@@ -615,15 +616,18 @@ export function SalesJobForm({
   // it matches a catalogue engine (by name/model); falls back to ALL engines if
   // nothing matches. (client 2026-06-28 — was narrowed by vehicle Make.)
   const vehicleEngineSize = useWatch({ control: form.control, name: "engine_size" });
+  const vehicleModel = useWatch({ control: form.control, name: "vehicle_model" });
   const { engineOptions, engineMakeFiltered } = useMemo(() => {
     const size = (vehicleEngineSize ?? "").trim();
-    if (!size) return { engineOptions: engineTypes, engineMakeFiltered: false };
-    // Forgiving match (DET60, MP8, VOLVO D13, C13/15 …): lib/utils/engine-match.ts.
-    const matched = matchEngines(engineTypes, size);
+    const model = (vehicleModel ?? "").trim();
+    if (!size && !model) return { engineOptions: engineTypes, engineMakeFiltered: false };
+    // Forgiving match (DET60, MP8, VOLVO D13, C13/15 …) on engine size, narrowed
+    // by the vehicle model ("DETROIT" + "DET 60"): lib/utils/engine-match.ts.
+    const matched = shortlistEngines(engineTypes, size, model);
     return matched.length > 0
       ? { engineOptions: matched, engineMakeFiltered: true }
       : { engineOptions: engineTypes, engineMakeFiltered: false };
-  }, [engineTypes, vehicleEngineSize]);
+  }, [engineTypes, vehicleEngineSize, vehicleModel]);
 
   const isOilChange = serviceTypes.find((s) => s.id === serviceTypeId)?.code === "OC";
 
@@ -645,7 +649,8 @@ export function SalesJobForm({
   );
   // Extra oil is a retail sale (client 2026-10-20): on an oil change with a
   // bulk container, litres past the engine's capacity go on an "Extra oil"
-  // line at the oil group's retail price. No retail price set = no split.
+  // line sold as Retail (0170): the oil's own retail price, else its group's.
+  // No retail price set = no split.
   // A saved job opened with its oil-change picks as they were saved.
   const ocPicksAsSaved =
     mode === "edit" &&
@@ -660,7 +665,7 @@ export function SalesJobForm({
     const engine = engineTypes.find((e) => e.id === engineTypeId);
     const oil = oilTypes.find((o) => o.id === oilTypeId);
     const group = oil?.oil_group_id ? oilGroups.find((g) => g.id === oil.oil_group_id) : undefined;
-    const retail = Number(group?.retail_price_per_litre);
+    const retail = Number(oil?.retail_price_per_litre ?? group?.retail_price_per_litre);
     if (!engine || !oil || !(retail > 0)) return null;
     const option = filterOptions.find((o) => o.id === engineOptionId);
     const capacity = Number(option?.oil_capacity_litres ?? engine.oil_capacity_litres) || 0;
@@ -669,7 +674,7 @@ export function SalesJobForm({
       oilTypeId: oil.id,
       capacity,
       retailRate: retail,
-      description: `Extra oil (retail) — ${oilLabel(oil)}`,
+      description: `Extra oil — ${oilLineDescription(oil, "retail")}`,
     };
   }, [isOilChange, engineTypeId, engineOptionId, oilTypeId, oilContainer, engineTypes, oilTypes, oilGroups, filterOptions, ocPicksAsSaved, savedWithExtraOil]);
   extraOilRuleRef.current = extraOilRule;
@@ -797,7 +802,7 @@ export function SalesJobForm({
       const added: LineItem[] = [];
       if (pkg && !kept.some((it) => it.package_label === pkg.name)) added.push(...packageLineItems(pkg));
       // Extra oil doesn't count as the oil change's oil — it's litres past capacity.
-      const hasOil = [...kept, ...added].some((it) => it.oil_type_id === oil.id && !it.is_extra_oil);
+      const hasOil = [...kept, ...added].some((it) => it.oil_type_id === oil.id && !it.is_extra_oil && it.oil_container !== "retail");
       // Extra litres already on the job go with the new oil, and back onto a
       // retail line when the new oil has a retail rate.
       const extras = hasOil ? [] : kept.filter((it) => it.is_extra_oil && isSoldOil(it));

@@ -437,9 +437,9 @@ export interface SalesJobItem {
   merged_unit_price: number | null;
   /** True when the customer brought the part themselves; line_total forced to 0. */
   is_customer_supplied: boolean;
-  /** bulk (qty in litres) / gallon (qty in jugs) for a standalone oil line.
-   *  NULL = saved before 0149, treated as litres. */
-  oil_container?: "bulk" | "gallon" | null;
+  /** bulk / retail (qty in litres, retail from 0170) or gallon (qty in jugs)
+   *  for a standalone oil line. NULL = saved before 0149, treated as litres. */
+  oil_container?: OilSellOption | null;
   /** A line the sales form adds itself (0149). */
   auto_fee?: "oil_tier_premium" | "grease_only_fee" | "mhsw_parts" | "mhsw_oil" | null;
   /** Oil beyond the engine's capacity, at the retail rate (0157). */
@@ -862,10 +862,27 @@ export interface OilType {
   /** When true, this grade is an engine oil and shows in the Oil-change grid.
    *  Coolants / trans / diff fluids are false. */
   is_engine_oil: boolean;
+  /**
+   * The three ways the oil is sold (0170): each has its own part number,
+   * price and MHSW. A NULL price falls back to the oil group's. All absent
+   * before 0170.
+   */
+  bulk_part_number?: string | null;
+  gallon_part_number?: string | null;
+  retail_part_number?: string | null;
+  bulk_price_per_litre?: number | null;
+  gallon_price_per_jug?: number | null;
+  retail_price_per_litre?: number | null;
+  mhsw_bulk_per_litre?: number;
+  mhsw_gallon_per_jug?: number;
+  mhsw_retail_per_litre?: number;
   active: boolean;
   created_at: string;
   updated_at: string;
 }
+
+/** How an oil line is sold (0170): bulk and retail in litres, gallon in jugs. */
+export type OilSellOption = "bulk" | "gallon" | "retail";
 
 export type UnitOfMeasure = 'ltr' | 'gallon' | 'kg' | 'pcs' | 'hours' | 'each';
 

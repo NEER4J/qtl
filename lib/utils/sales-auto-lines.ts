@@ -9,7 +9,9 @@
 //   * mhsw_parts — "MHSW — parts": the Sell MHSW of every part sold on the job
 //     (mhsw_unit × quantity). MHSW is no longer inside part prices (client
 //     2026-11-25, 0169).
-//   * mhsw_oil — "MHSW — bulk oil": bulk litres × app_settings
+//   * mhsw_oil — "MHSW — oil": every oil line × the MHSW of the way it is sold
+//     (Oil types, 0170: bulk and retail per litre, gallon per jug), plus the
+//     coolant of a Coolant Flush. Before 0170, bulk litres × app_settings
 //     .mhsw_oil_per_litre (6¢/L).
 //
 // The tier of an oil change's oil is priced on the engine's capacity at most
@@ -28,6 +30,8 @@
 
 import type { CostBucket } from "@/lib/utils/cost-bucket";
 import { volumeTierFor, type VolumeTierRow } from "@/lib/utils/oil-tier";
+import { oilMhswRate } from "@/lib/utils/oil-sell-options";
+import type { OilType } from "@/lib/db/types";
 
 export type AutoFee = "oil_tier_premium" | "grease_only_fee" | "mhsw_parts" | "mhsw_oil";
 /** Every automatic charge, in the order its line is added. */
@@ -37,7 +41,7 @@ export const AUTO_FEE_LABEL: Record<AutoFee, string> = {
   oil_tier_premium: "Volume tier premium",
   grease_only_fee: "Grease-only service fee",
   mhsw_parts: "MHSW on parts",
-  mhsw_oil: "MHSW on bulk oil",
+  mhsw_oil: "MHSW on oil",
 };
 /** Where the amount comes from, under the line on the job form. */
 export const AUTO_FEE_SOURCE: Record<AutoFee, string> = {
@@ -45,7 +49,7 @@ export const AUTO_FEE_SOURCE: Record<AutoFee, string> = {
     "from the oil on this job (Volume tiers) — the job and invoice show it with the oil as one line",
   grease_only_fee: "— grease-only job (Pricing defaults)",
   mhsw_parts: "— each part's Sell MHSW × quantity (Parts)",
-  mhsw_oil: "— bulk oil litres × the MHSW per litre (Pricing defaults)",
+  mhsw_oil: "— each oil's Bulk / Gallon / Retail MHSW (Oil types) × quantity, plus Coolant Flush coolant",
 };
 export type AutoFeeWaivers = Record<AutoFee, boolean>;
 
@@ -61,7 +65,7 @@ export interface AutoLineItem {
   is_customer_supplied?: boolean;
   part_category_id?: string | null;
   oil_type_id?: string | null;
-  oil_container?: "bulk" | "gallon" | null;
+  oil_container?: "bulk" | "gallon" | "retail" | null;
   transmission_service_id?: string | null;
   auto_fee?: AutoFee | null;
   /** Oil beyond the engine's capacity, sold at the retail rate (0157). */
@@ -73,7 +77,9 @@ export interface AutoLineItem {
 }
 
 export interface AutoLineContext {
-  oilTypes: readonly { id: string; name: string; litres_per_gallon: number }[];
+  oilTypes: readonly ({ id: string; name: string; litres_per_gallon: number } & Partial<
+    Pick<OilType, "mhsw_bulk_per_litre" | "mhsw_gallon_per_jug" | "mhsw_retail_per_litre">
+  >)[];
   tiers: readonly VolumeTierRow[];
   /**
    * Litres an oil's tier is never priced above: the engine's capacity, for the
@@ -84,7 +90,8 @@ export interface AutoLineContext {
   /** app_settings.grease_only_fee; 0 turns the fee off. */
   greaseOnlyFee: number;
   freeGreaseApplied: boolean;
-  /** app_settings.mhsw_oil_per_litre — MHSW per litre of bulk oil; 0 turns it off. */
+  /** app_settings.mhsw_oil_per_litre — MHSW per litre of bulk oil for an oil
+   *  with none of its own (before 0170). */
   mhswOilPerLitre: number;
   /**
    * False until migration 0169 is applied: part prices still hold their MHSW
@@ -116,7 +123,8 @@ export function oilLitresByType(
   const out = new Map<string, number>();
   for (const it of items) {
     if (!it.oil_type_id || it.package_group || it.auto_fee || it.is_customer_supplied) continue;
-    if (it.is_extra_oil) continue;
+    // Retail oil (extra oil, a walk-in's litre or two — 0170) has its own price.
+    if (it.is_extra_oil || it.oil_container === "retail") continue;
     if (Number(it.unit_price) < 0) continue;
     const qty = Number(it.quantity) || 0;
     if (qty <= 0) continue;
@@ -185,6 +193,7 @@ export function splitExtraOil<T extends AutoLineItem>(
     !it.package_group &&
     !it.auto_fee &&
     !it.is_extra_oil &&
+    it.oil_container !== "retail" &&
     !it.is_customer_supplied &&
     it.oil_container !== "gallon" &&
     Number(it.unit_price) >= 0;
@@ -222,7 +231,8 @@ export function splitExtraOil<T extends AutoLineItem>(
       unit_price: round2(rule.retailRate),
       is_taxable: taxable,
       oil_type_id: rule.oilTypeId,
-      oil_container: "bulk",
+      // Sold as Retail (0170); a database without 0170 saves it as bulk.
+      oil_container: "retail",
       is_extra_oil: true,
     } as Partial<T>),
   ];
@@ -267,7 +277,7 @@ export interface AutoCharge {
 }
 
 export const MHSW_PARTS_DESCRIPTION = "MHSW — parts";
-export const MHSW_OIL_DESCRIPTION = "MHSW — bulk oil";
+export const MHSW_OIL_DESCRIPTION = "MHSW — oil";
 
 /** A return line (negative price) gives its MHSW back. */
 const lineSign = (it: AutoLineItem) => (Number(it.unit_price) < 0 ? -1 : 1);
@@ -309,37 +319,77 @@ export function mhswPartsCharge(items: readonly AutoLineItem[]): AutoCharge | nu
 }
 
 /**
- * MHSW on bulk oil: litres × the per-litre rate. Every standalone bulk oil
- * line counts — the oil change's oil and the extra oil alike. Gallon jugs and
- * oil inside a package (whose quantity is a package count, not litres) don't.
+ * MHSW on oil (0170): each standalone oil line × the MHSW of the way it is sold
+ * — bulk and retail litres at their per-litre rate, gallon jugs at the per-jug
+ * rate — the oil change's oil and the extra (retail) oil alike. Oil inside a
+ * package (whose quantity is a package count, not litres) doesn't count, nor
+ * does a line saved before 0149 with no container. A Trans & Diff line adds
+ * the MHSW recorded on it when it was added (a Coolant Flush's coolant).
  */
 export function mhswOilCharge(
   items: readonly AutoLineItem[],
-  perLitre: number,
+  oilTypes: AutoLineContext["oilTypes"],
+  fallbackPerLitre: number,
 ): AutoCharge | null {
-  const rate = Number(perLitre) || 0;
-  if (rate <= 0) return null;
+  let amount = 0;
   let litres = 0;
+  let jugs = 0;
+  let flushes = 0;
+  const litreRates = new Set<number>();
+  const jugRates = new Set<number>();
   for (const it of items) {
-    if (!it.oil_type_id || it.package_group || noMhsw(it)) continue;
-    if (it.oil_container !== "bulk") continue;
+    if (it.package_group || noMhsw(it)) continue;
     const qty = Number(it.quantity) || 0;
     if (qty <= 0) continue;
-    litres += lineSign(it) * qty;
+    const sign = lineSign(it);
+    if (it.transmission_service_id) {
+      const unit = Number(it.mhsw_unit) || 0;
+      if (unit <= 0) continue;
+      amount += sign * unit * qty;
+      flushes += sign * qty;
+      continue;
+    }
+    if (!it.oil_type_id || !it.oil_container) continue;
+    const oil = oilTypes.find((o) => o.id === it.oil_type_id);
+    const rate = oil ? oilMhswRate(oil, it.oil_container, fallbackPerLitre) : 0;
+    if (rate <= 0) continue;
+    amount += sign * rate * qty;
+    if (it.oil_container === "gallon") {
+      jugs += sign * qty;
+      jugRates.add(rate);
+    } else {
+      litres += sign * qty;
+      litreRates.add(rate);
+    }
   }
-  litres = round2(litres);
-  const amount = round2(litres * rate);
+  amount = round2(amount);
   if (amount === 0) return null;
-  // Litres x the per-litre rate, shown as the line's quantity and price (40 at
-  // 0.06). A rate with more than 2 decimals can't be held in unit_price, so it
-  // stays one line of the whole amount with the working in the description.
-  if (litres > 0 && round2(rate) === rate && round2(litres * rate) === amount) {
-    return { amount, description: MHSW_OIL_DESCRIPTION, quantity: litres, unitPrice: rate };
+  litres = round2(litres);
+  jugs = round2(jugs);
+  // One kind of unit at one rate: show it as quantity × price (40 L at 0.06,
+  // 3 jugs at 0.25). A rate with more than 2 decimals can't be held in
+  // unit_price, so it stays one amount with the working in the description.
+  const single =
+    flushes === 0 && litres > 0 && jugs === 0 && litreRates.size === 1
+      ? { qty: litres, rate: [...litreRates][0]!, unit: "L", shown: fmtLitres(litres) }
+      : flushes === 0 && jugs > 0 && litres === 0 && jugRates.size === 1
+        ? { qty: jugs, rate: [...jugRates][0]!, unit: "jug", shown: `${jugs} gal` }
+        : null;
+  if (single) {
+    if (round2(single.rate) === single.rate && round2(single.qty * single.rate) === amount) {
+      return { amount, description: MHSW_OIL_DESCRIPTION, quantity: single.qty, unitPrice: single.rate };
+    }
+    return {
+      amount,
+      description: `${MHSW_OIL_DESCRIPTION} (${single.shown} × $${Number(single.rate.toFixed(4))}/${single.unit})`,
+    };
   }
-  return {
-    amount,
-    description: `${MHSW_OIL_DESCRIPTION} (${fmtLitres(litres)} × $${Number(rate.toFixed(4))}/L)`,
-  };
+  const bits = [
+    litres !== 0 ? fmtLitres(litres) : null,
+    jugs !== 0 ? `${Number(jugs.toFixed(2))} gal` : null,
+    flushes !== 0 ? `${flushes} coolant flush` : null,
+  ].filter(Boolean);
+  return { amount, description: `${MHSW_OIL_DESCRIPTION} (${bits.join(", ")})` };
 }
 
 /** What each automatic charge WOULD be right now, ignoring waivers. */
@@ -355,7 +405,7 @@ export function autoCharges(
         ? { amount: round2(fee), description: GREASE_ONLY_FEE_DESCRIPTION }
         : null,
     mhsw_parts: ctx.mhswLines === false ? null : mhswPartsCharge(items),
-    mhsw_oil: ctx.mhswLines === false ? null : mhswOilCharge(items, ctx.mhswOilPerLitre),
+    mhsw_oil: ctx.mhswLines === false ? null : mhswOilCharge(items, ctx.oilTypes, ctx.mhswOilPerLitre),
   };
 }
 

@@ -30,6 +30,7 @@ import {
   CreateEngineTypeInput,
   CreateOilGroupInput,
   CreateOilTypeInput,
+  OIL_SELL_OPTION_FIELDS,
   CreatePartBrandInput,
   CreatePartCategoryInput,
   CreatePartInput,
@@ -2052,6 +2053,43 @@ async function demoteOtherBaseOils(
   if (error) throw error;
 }
 
+/**
+ * Write an oil_types row; on a database without 0170 the Bulk / Gallon /
+ * Retail fields are dropped and the rest saved — unless one of them was
+ * actually set, which needs the migration.
+ */
+async function writeOilType(
+  write: (row: Record<string, unknown>) => PromiseLike<{ data: unknown; error: { code?: string; message?: string } | null }>,
+  row: Record<string, unknown>,
+) {
+  let { data, error } = await write(row);
+  if (
+    error &&
+    (error.code === "PGRST204" || error.code === "42703") &&
+    OIL_SELL_OPTION_FIELDS.some((k) => (error!.message ?? "").includes(k))
+  ) {
+    // What the form sends untouched: no prices, bulk part # = the code (or
+    // none), and the default MHSW. Anything else was typed and needs 0170.
+    const untouched = OIL_SELL_OPTION_FIELDS.every((k) => {
+      const v = row[k];
+      if (v == null || v === "") return true;
+      if (k === "bulk_part_number") return v === row.code;
+      if (k.startsWith("mhsw_")) return v === 0 || (k !== "mhsw_gallon_per_jug" && v === 0.06);
+      return false;
+    });
+    if (!untouched) {
+      throw new Error(
+        "Bulk / Gallon / Retail part numbers, prices and MHSW need migration 0170_oil_sell_options.sql — apply it to the database, then try again.",
+      );
+    }
+    const rest = { ...row };
+    for (const k of OIL_SELL_OPTION_FIELDS) delete rest[k];
+    ({ data, error } = await write(rest));
+  }
+  if (error) throw error;
+  return data as OilType;
+}
+
 export const createOilType = wrapAction({
   schema: CreateOilTypeInput,
   page: "settings_pricing_oil_types",
@@ -2059,14 +2097,12 @@ export const createOilType = wrapAction({
   handler: async (input): Promise<OilType> => {
     const supabase = await createClient();
     if (input.is_base) await demoteOtherBaseOils(supabase);
-    const { data, error } = await supabase
-      .from("oil_types")
-      .insert(input)
-      .select("*")
-      .single();
-    if (error) throw error;
+    const data = await writeOilType(
+      (row) => supabase.from("oil_types").insert(row).select("*").single(),
+      input,
+    );
     revalidatePricing("oil-types");
-    return data as OilType;
+    return data;
   },
 });
 
@@ -2077,15 +2113,12 @@ export const updateOilType = wrapAction({
   handler: async ({ id, ...fields }): Promise<OilType> => {
     const supabase = await createClient();
     if (fields.is_base) await demoteOtherBaseOils(supabase, id);
-    const { data, error } = await supabase
-      .from("oil_types")
-      .update(fields)
-      .eq("id", id)
-      .select("*")
-      .single();
-    if (error) throw error;
+    const data = await writeOilType(
+      (row) => supabase.from("oil_types").update(row).eq("id", id).select("*").single(),
+      fields,
+    );
     revalidatePricing("oil-types");
-    return data as OilType;
+    return data;
   },
 });
 

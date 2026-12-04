@@ -93,3 +93,30 @@ export function matchEngines<T extends MatchableEngine>(engines: readonly T[], s
   if (bare && bare !== raw) return matchEngines(engines, bare);
   return [];
 }
+
+/**
+ * The engines a vehicle points at, from its engine size AND its model.
+ *
+ * Staff often type only the make in "Engine size" ("DETROIT") and put the
+ * engine family in the vehicle "Model" ("DET 60"). Size alone then matches
+ * every Detroit engine and nothing is picked (client 2026-11-30). So:
+ *  - size matches several → narrow to those the model also names (if any);
+ *  - size matches nothing / is empty → try the model on its own (3+ characters,
+ *    so a short model like "T8" can't match engines by accident);
+ *  - otherwise the size result stands, exactly as before.
+ */
+export function shortlistEngines<T extends MatchableEngine>(
+  engines: readonly T[],
+  size: string,
+  model: string,
+): T[] {
+  const bySize = matchEngines(engines, size);
+  const m = model.trim();
+  if (compact(m).length < 3) return bySize;
+  const byModel = matchEngines(engines, m);
+  if (byModel.length === 0) return bySize;
+  if (bySize.length === 0) return byModel;
+  if (bySize.length === 1) return bySize;
+  const both = bySize.filter((e) => byModel.includes(e));
+  return both.length > 0 ? both : bySize;
+}

@@ -17,11 +17,20 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { formatMoney } from "@/lib/utils/format";
 import { oilLabel } from "@/lib/utils/oil-labels";
 import { cn } from "@/lib/utils";
-import type { OilGroup, OilType } from "@/lib/db/types";
+import type { OilGroup, OilSellOption, OilType } from "@/lib/db/types";
+import {
+  OIL_SELL_OPTIONS,
+  OIL_SELL_OPTION_LABEL,
+  oilMhswRate,
+  oilPartNumber,
+} from "@/lib/utils/oil-sell-options";
 
-export type OilContainer = "bulk" | "gallon";
+/** How an oil line is sold: bulk and retail per litre, gallon per jug (0170). */
+export type OilContainer = OilSellOption;
 
-/** Unit an oil line is sold in: bulk is charged per litre, gallon per container. */
+export { OIL_SELL_OPTIONS, OIL_SELL_OPTION_LABEL, oilPartNumber, oilMhswRate };
+
+/** Unit an oil line is sold in: bulk and retail per litre, gallon per container. */
 export function oilUnitLabel(container: OilContainer): string {
   return container === "gallon" ? "gal" : "L";
 }
@@ -44,6 +53,11 @@ export function oilUnitLabel(container: OilContainer): string {
  *   3. the picked oil's own rate (when no base grade is configured).
  * A group rate of null means "not set" and falls through; 0 is a real price.
  *
+ * Since 0170 an oil can carry its own price for each way it's sold, which wins
+ * over all of the above. Retail (oil beyond an engine's capacity, a walk-in's
+ * litre or two) is the oil's retail price, else its group's retail price, else
+ * the bulk rate.
+ *
  * A group priced from its most expensive oil (pricing_mode 'highest_cost', mig
  * 0145) stores its gallon rate PER LITRE, because jug sizes differ within a
  * group — so the line's container price is that rate × this oil's own jug size.
@@ -54,9 +68,22 @@ export function oilLineRate(
   container: OilContainer,
   oilGroups: OilGroup[] = [],
 ): number {
+  const own =
+    container === "gallon"
+      ? oil.gallon_price_per_jug
+      : container === "retail"
+        ? oil.retail_price_per_litre
+        : oil.bulk_price_per_litre;
+  if (own != null && Number.isFinite(Number(own))) return Number(own);
+
   const group = oil.oil_group_id
     ? oilGroups.find((g) => g.id === oil.oil_group_id)
     : undefined;
+  if (container === "retail") {
+    const groupRetail = group?.retail_price_per_litre;
+    if (groupRetail != null && Number.isFinite(Number(groupRetail))) return Number(groupRetail);
+    return oilLineRate(oilTypes, oil, "bulk", oilGroups);
+  }
   const groupRate = group
     ? container === "gallon"
       ? groupGallonRate(group, oil)
@@ -125,17 +152,17 @@ export function OilPickerButton({
       </PopoverTrigger>
       <PopoverContent className="p-0 w-[400px]" align="start">
         <div className="flex items-center gap-1 border-b p-2">
-          <span className="mr-1 text-xs text-muted-foreground">Container:</span>
-          {(["bulk", "gallon"] as const).map((c) => (
+          <span className="mr-1 text-xs text-muted-foreground">Sold as:</span>
+          {OIL_SELL_OPTIONS.map((c) => (
             <Button
               key={c}
               type="button"
               size="sm"
               variant={container === c ? "default" : "outline"}
-              className="h-7 capitalize"
+              className="h-7"
               onClick={() => setContainer(c)}
             >
-              {c}
+              {OIL_SELL_OPTION_LABEL[c]}
             </Button>
           ))}
           <span className="ml-auto flex items-center gap-1">
@@ -162,10 +189,11 @@ export function OilPickerButton({
                 const label = oilLabel(oil);
                 const rate = oilLineRate(oilTypes, oil, container, oilGroups);
                 const group = oilLineGroup(oil, oilGroups);
+                const partNo = oilPartNumber(oil, container);
                 return (
                   <CommandItem
                     key={oil.id}
-                    value={`${label} ${oil.code} ${oil.name}`}
+                    value={`${label} ${oil.code} ${oil.name} ${partNo ?? ""}`}
                     onSelect={() => {
                       onSelect(oil, container, qty);
                       setOpen(false);
@@ -174,9 +202,9 @@ export function OilPickerButton({
                   >
                     <span className="truncate">
                       {label}
-                      {group && (
+                      {(group || partNo) && (
                         <span className="block text-[10px] text-muted-foreground">
-                          {group.name}
+                          {[partNo, group?.name].filter(Boolean).join(" · ")}
                         </span>
                       )}
                     </span>
@@ -196,8 +224,8 @@ export function OilPickerButton({
         </Command>
         {oilGroups.length > 0 ? (
           <p className="border-t px-2 py-1.5 text-[11px] text-muted-foreground">
-            Each grade is charged at its oil group&apos;s base rate. Quantity and price stay
-            editable on the line.
+            Each grade is charged at its own Bulk / Gallon / Retail price (Oil types), else its
+            oil group&apos;s rate. Quantity and price stay editable on the line.
           </p>
         ) : baseOil ? (
           <p className="border-t px-2 py-1.5 text-[11px] text-muted-foreground">

@@ -58,6 +58,14 @@ const optionalRate = z
   .nullable()
   .default(null);
 
+const optionalPartNumber = z
+  .string()
+  .trim()
+  .max(40, "Part number is too long")
+  .transform((v) => (v === "" ? null : v))
+  .nullable()
+  .optional();
+
 /** manual = typed prices; highest_cost = derived from the dearest oil (mig 0145). */
 export const oilGroupPricingModeSchema = z.enum(["manual", "highest_cost"]);
 
@@ -112,8 +120,32 @@ export const CreateOilTypeInput = z.object({
   is_taxable: z.coerce.boolean().default(true),
   is_engine_oil: z.coerce.boolean().default(true),
   active: z.coerce.boolean().default(true),
+  // The three ways the oil is sold (0170). Optional so a save from a form
+  // without them leaves them alone. Price "" / null = use the oil group's.
+  bulk_part_number: optionalPartNumber,
+  gallon_part_number: optionalPartNumber,
+  retail_part_number: optionalPartNumber,
+  bulk_price_per_litre: optionalRate.optional(),
+  gallon_price_per_jug: optionalRate.optional(),
+  retail_price_per_litre: optionalRate.optional(),
+  mhsw_bulk_per_litre: z.coerce.number().min(0, "Must be ≥ 0").max(99).optional(),
+  mhsw_gallon_per_jug: z.coerce.number().min(0, "Must be ≥ 0").max(99).optional(),
+  mhsw_retail_per_litre: z.coerce.number().min(0, "Must be ≥ 0").max(99).optional(),
 });
 export type CreateOilTypeInput = z.infer<typeof CreateOilTypeInput>;
+
+/** The 0170 columns, for saving to a database without them. */
+export const OIL_SELL_OPTION_FIELDS = [
+  "bulk_part_number",
+  "gallon_part_number",
+  "retail_part_number",
+  "bulk_price_per_litre",
+  "gallon_price_per_jug",
+  "retail_price_per_litre",
+  "mhsw_bulk_per_litre",
+  "mhsw_gallon_per_jug",
+  "mhsw_retail_per_litre",
+] as const;
 
 export const UpdateOilTypeInput = CreateOilTypeInput.extend({
   id: z.string().uuid(),

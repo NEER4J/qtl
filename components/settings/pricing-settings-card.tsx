@@ -105,11 +105,11 @@ export function PricingSettingsCard({ initial }: Props) {
           )}
           {mhswOilSupported && (
             <Field
-              label="MHSW on bulk oil ($ per litre)"
+              label="Default oil MHSW ($ per litre)"
               value={mhswOil}
               onChange={setMhswOil}
               step="0.0001"
-              tip="Charged on a sales job's own &quot;MHSW — bulk oil&quot; line: bulk litres × this rate. Parts' MHSW is set on each part (Sell MHSW) and goes on the &quot;MHSW — parts&quot; line. 0 turns the oil line off."
+              tip="Each oil now has its own Bulk / Gallon / Retail MHSW on Oil types, charged on the job's &quot;MHSW — oil&quot; line. This rate is only used for an oil with none of its own. Parts' MHSW is set on each part (Sell MHSW)."
             />
           )}
           <div>

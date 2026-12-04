@@ -990,7 +990,7 @@ async function replaceJobItems(
         transmission_service_id?: string | null;
         merged_unit_price?: number | null;
         is_customer_supplied?: boolean;
-        oil_container?: "bulk" | "gallon" | null;
+        oil_container?: "bulk" | "gallon" | "retail" | null;
         auto_fee?: "oil_tier_premium" | "grease_only_fee" | "mhsw_parts" | "mhsw_oil" | null;
         is_extra_oil?: boolean;
       }[]
@@ -1047,6 +1047,12 @@ async function replaceJobItems(
   for (const cols of [ITEM_0157_COLUMNS, ITEM_0149_COLUMNS]) {
     if (!isMissingColumn(insErr, cols)) continue;
     pending = pending.map((r) => omitKeys(r, cols));
+    ({ error: insErr } = await supabase.from("sales_job_items").insert(pending));
+  }
+  // Before 0170 an oil line can't be 'retail': it saves as bulk (same litres
+  // and price, the stock trigger treats both as litres).
+  if (insErr?.code === "23514" && /oil_container/.test(insErr.message ?? "")) {
+    pending = pending.map((r) => (r.oil_container === "retail" ? { ...r, oil_container: "bulk" } : r));
     ({ error: insErr } = await supabase.from("sales_job_items").insert(pending));
   }
   // Before 0169 the auto_fee check only knows the 0149 charges: the MHSW lines

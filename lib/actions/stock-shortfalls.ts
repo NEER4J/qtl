@@ -18,7 +18,7 @@ export interface StockConsumingLine {
   /** Customer-supplied lines never draw on the shop's own stock. */
   is_customer_supplied?: boolean;
   /** A standalone gallon oil line counts jugs; stock is litres (0149). */
-  oil_container?: "bulk" | "gallon" | null;
+  oil_container?: "bulk" | "gallon" | "retail" | null;
   /** Package oil quantity is an item count, never scaled by jug size. */
   package_group?: string | null;
 }

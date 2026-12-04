@@ -97,7 +97,7 @@ export interface FoldableLine extends GroupableLine {
   quantity: number | string;
   unit_price: number | string;
   oil_type_id?: string | null;
-  oil_container?: "bulk" | "gallon" | null;
+  oil_container?: "bulk" | "gallon" | "retail" | null;
   auto_fee?: string | null;
   is_extra_oil?: boolean;
   is_customer_supplied?: boolean;

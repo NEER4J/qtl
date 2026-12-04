@@ -25,6 +25,7 @@ import {
 import {
   OilPickerButton,
   oilLineRate,
+  oilPartNumber,
   type OilContainer,
 } from "@/components/sales/oil-picker-button";
 import { PackagePickerButton } from "@/components/sales/package-picker-button";
@@ -48,6 +49,7 @@ import { oilLabel } from "@/lib/utils/oil-labels";
 import { packageLaborLabel } from "@/lib/utils/package-labor";
 import { buildDisplayRows, packageGroupKey } from "@/lib/utils/sales-display";
 import { AUTO_FEE_SOURCE, type AutoFee } from "@/lib/utils/sales-auto-lines";
+import { transServiceMhswUnit } from "@/lib/utils/oil-sell-options";
 
 export interface LineItem {
   /** Local key for React; not persisted. */
@@ -77,7 +79,7 @@ export interface LineItem {
   /** Oil type this line came from (package oil item) — for overlap detection. */
   oil_type_id?: string | null;
   /** Bulk (litres) vs gallon container for an oil line — drives the "ltr"/"gal" unit label. */
-  oil_container?: "bulk" | "gallon" | null;
+  oil_container?: "bulk" | "gallon" | "retail" | null;
   /** Trans & Diff service this line came from — for overlap detection. */
   transmission_service_id?: string | null;
   /** When set, this is a merged duplicate billed at $0; value is the waived unit price. */
@@ -314,8 +316,15 @@ export function packageLineItems(
   return rows;
 }
 
-/** A standalone oil line: qty in litres (bulk) or containers (gallon), at the
- *  grade's base rate — see oilLineRate for the rule. */
+/** A standalone oil line: qty in litres (bulk, retail) or containers (gallon),
+ *  at that option's rate — see oilLineRate for the rule. The option's part
+ *  number (0170) leads the description, so the invoice prints it. */
+export function oilLineDescription(oil: OilType, container: OilContainer): string {
+  const partNo = oilPartNumber(oil, container);
+  const name = `${oilLabel(oil)} (${container})`;
+  return partNo ? `${partNo} — ${name}` : name;
+}
+
 export function oilLineItem(
   oilTypes: OilType[],
   oilGroups: OilGroup[],
@@ -326,7 +335,7 @@ export function oilLineItem(
   const qty = Number.isFinite(quantity) && quantity > 0 ? quantity : 1;
   return newLineItem({
     part_id: null,
-    description: `${oilLabel(oil)} (${container})`,
+    description: oilLineDescription(oil, container),
     quantity: qty,
     unit_price: oilLineRate(oilTypes, oil, container, oilGroups),
     is_taxable: oil.is_taxable,
@@ -487,6 +496,9 @@ function SalesLineItemsTable({
         is_taxable: true,
         unit_of_measure: null,
         transmission_service_id: s.id,
+        // A Coolant Flush's coolant carries MHSW (0170), charged on the job's
+        // "MHSW — oil" line. Recorded now so a saved job keeps it.
+        mhsw_unit: transServiceMhswUnit(s, oilTypes),
       }),
     ]);
 

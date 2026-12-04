@@ -24,10 +24,10 @@ export const SalesJobItemInput = z.object({
   merged_unit_price: z.coerce.number().min(0).nullable().optional(),
   // True when the customer brought the part themselves; line_total forced to 0.
   is_customer_supplied: z.coerce.boolean().default(false),
-  // bulk (qty in litres) / gallon (qty in jugs) for a standalone oil line (0149).
-  // The enum matches the DB check exactly — the save isn't transactional, so a
-  // value the database would refuse must be refused here first.
-  oil_container: z.enum(["bulk", "gallon"]).nullable().optional(),
+  // bulk / retail (qty in litres) or gallon (qty in jugs) for a standalone oil
+  // line (0149; retail 0170). The enum matches the DB check — before 0170 the
+  // save turns a retail line into bulk rather than have it refused.
+  oil_container: z.enum(["bulk", "gallon", "retail"]).nullable().optional(),
   // A line the form adds itself: the volume tier premium / grease-only fee (0149).
   auto_fee: z.enum(["oil_tier_premium", "grease_only_fee", "mhsw_parts", "mhsw_oil"]).nullable().optional(),
   // Oil beyond the engine's capacity, sold at the retail rate (0157).
