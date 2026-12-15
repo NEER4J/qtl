@@ -22,7 +22,7 @@ import { PageHelp } from "@/components/help/page-help";
 import { requireProfile } from "@/lib/auth/require";
 import { getSalesJob } from "@/lib/actions/sales";
 import { formatDate, formatMoney } from "@/lib/utils/format";
-import { OIL_TIER_GROUP, buildDisplayRows, foldOilTier } from "@/lib/utils/sales-display";
+import { OIL_TIER_GROUP, buildDisplayRows, foldOilChange } from "@/lib/utils/sales-display";
 import { canAccessLocation } from "@/lib/auth/locations";
 import { PAYMENT_MODE_LABELS, formatCardOnFile, isCardMode } from "@/lib/utils/payment-modes";
 import { canReversePayments, canUpdatePage } from "@/lib/permissions/check";
@@ -245,8 +245,8 @@ export default async function SalesJobDetailPage({
               </TableHeader>
               <TableBody>
                 {buildDisplayRows(
-                  // An oil and its tier premium show as one line.
-                  foldOilTier(job.items),
+                  // Package, oil and tier premium show as one line.
+                  foldOilChange(job.items, job.oil_type_id),
                   (it) => Number(it.line_total ?? 0),
                   (it) => it.is_taxable === true,
                   (it) => it.package_label ?? "Package",

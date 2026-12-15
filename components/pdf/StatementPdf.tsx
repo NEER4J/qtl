@@ -1,16 +1,14 @@
-// React-PDF monthly customer statement (client 2026-10-20) — imported
-// dynamically by app/api/statements/[customerId]/pdf and
-// lib/actions/statements.ts. Same letterhead as the invoice (InvoicePdf.tsx);
-// then the account summary, the month's invoices and payments, earlier
-// invoices still owing, and store credit.
+// React-PDF customer statement — imported dynamically by
+// app/api/statements/[customerId]/pdf and lib/actions/statements.ts. Same
+// letterhead as the invoice (InvoicePdf.tsx); then the amount owing by age and
+// the unpaid invoices. Nothing else (client 2026-12-03).
 import path from "path";
 import React from "react";
 import { Document, Image, Page, StyleSheet, Text, View } from "@react-pdf/renderer";
 
 import type { CustomerMonthlyStatement } from "@/lib/actions/statements";
 import { formatDate, formatDateTime } from "@/lib/utils/format";
-import { paymentModeLabel } from "@/lib/utils/payment-modes";
-import { monthLabel } from "@/lib/utils/statement";
+import { AGE_BUCKETS } from "@/lib/utils/statement";
 
 const LOGO_PATH = path.join(process.cwd(), "public", "logo.png");
 
@@ -63,7 +61,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
     paddingVertical: 2.5,
   },
-  summaryMuted: { color: MUTED },
   summaryTotal: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -89,15 +86,13 @@ const styles = StyleSheet.create({
   td: { padding: 3, fontSize: 8.5 },
   tdBold: { padding: 3, fontSize: 8.5, fontFamily: "Helvetica-Bold" },
   empty: { padding: 6, fontSize: 8.5, color: MUTED },
-  right: { textAlign: "right" },
 
-  colDate: { width: 62 },
+  colDate: { width: 66 },
   colInv: { width: 62 },
   colPlate: { flex: 1 },
-  colAmt: { width: 66, textAlign: "right" },
-  colMethod: { width: 80 },
-  colRef: { flex: 1 },
-  colDesc: { flex: 1 },
+  colShop: { width: 110 },
+  colDays: { width: 40, textAlign: "right" },
+  colAmt: { width: 68, textAlign: "right" },
 
   // ----- Foot of every page
   foot: {
@@ -125,49 +120,18 @@ function dollars(n: number): string {
 const plateLabel = (plate: string | null, unit: string | null) =>
   [plate, unit ? `Unit ${unit}` : null].filter(Boolean).join(" · ");
 
-function SummaryRow({ label, value, muted }: { label: string; value: string; muted?: boolean }) {
+function SummaryRow({ label, value }: { label: string; value: string }) {
   return (
     <View style={styles.summaryRow}>
-      <Text style={muted ? styles.summaryMuted : undefined}>{label}</Text>
-      <Text style={muted ? styles.summaryMuted : undefined}>{value}</Text>
-    </View>
-  );
-}
-
-/**
- * A titled table. Short ones move to the next page whole rather than leave
- * their title stranded at the foot of a page; long ones split, and their
- * header row (`fixed`) repeats on each page.
- */
-function Section({ title, rows, children }: { title: string; rows: number; children: React.ReactNode }) {
-  return (
-    <View wrap={rows > 20}>
-      <Text style={styles.sectionTitle} minPresenceAhead={60}>
-        {title}
-      </Text>
-      {children}
+      <Text>{label}</Text>
+      <Text>{value}</Text>
     </View>
   );
 }
 
 export function buildStatementDoc(s: CustomerMonthlyStatement) {
-  const month = monthLabel(s.month);
-  const pastMonth = s.end < s.generated_on;
-  const sc = s.store_credit;
-  const showCredit = sc.opening !== 0 || sc.closing !== 0 || sc.available_now !== 0 || sc.lines.length > 0;
-  const invoiceTotals = s.invoices.reduce(
-    (t, r) => ({
-      total: t.total + r.total,
-      credit: t.credit + r.credit_applied,
-      paid: t.paid + r.paid,
-      owing: t.owing + r.owing,
-    }),
-    { total: 0, credit: 0, paid: 0, owing: 0 },
-  );
-  const earlierOwing = s.earlier_owing.reduce((t, r) => t + r.owing, 0);
-
   return (
-    <Document title={`Statement ${month} — ${s.customer.name}`} author="Quick Truck Lube">
+    <Document title={`Statement ${formatDate(s.as_of)} — ${s.customer.name}`} author="Quick Truck Lube">
       <Page size="LETTER" style={styles.page}>
         {/* ---------------- Letterhead ---------------- */}
         <View style={styles.header}>
@@ -186,13 +150,13 @@ export function buildStatementDoc(s: CustomerMonthlyStatement) {
           </View>
           <View style={styles.headerRight}>
             <Text style={styles.title}>Statement</Text>
-            <Text style={styles.titleMonth}>{month}</Text>
-            <Text style={styles.metaRight}>Statement date {formatDate(s.end)}</Text>
+            <Text style={styles.titleMonth}>Outstanding invoices</Text>
+            <Text style={styles.metaRight}>Statement date {formatDate(s.as_of)}</Text>
             {s.customer.code ? <Text style={styles.metaRight}>Account {s.customer.code}</Text> : null}
           </View>
         </View>
 
-        {/* ---------------- Bill to | Account summary ---------------- */}
+        {/* ---------------- Bill to | Amount owing by age ---------------- */}
         <View style={styles.topRow} wrap={false}>
           <View style={styles.billTo}>
             <Text style={styles.label}>Statement for</Text>
@@ -204,199 +168,66 @@ export function buildStatementDoc(s: CustomerMonthlyStatement) {
             {s.customer.email ? <Text>{s.customer.email}</Text> : null}
           </View>
           <View style={styles.summary}>
-            <Text style={styles.summaryHeader}>Account summary</Text>
-            {/* "–" rather than "−": the built-in Helvetica has no U+2212 and prints a blank. */}
-            <SummaryRow label={`Balance owing on ${formatDate(s.start)}`} value={dollars(s.opening_balance)} />
-            <SummaryRow
-              label={`+ Invoices this month (${s.invoices.length})`}
-              value={dollars(s.invoices_total)}
-            />
-            {s.credit_applied_total > 0 ? (
-              <SummaryRow label="– Store credit applied" value={dollars(s.credit_applied_total)} />
-            ) : null}
-            <SummaryRow
-              label={`– Payments received (${s.payments.length})`}
-              value={dollars(s.payments_total)}
-            />
-            {s.overpayment_to_credit > 0 ? (
-              <SummaryRow
-                label="+ Paid beyond the invoices"
-                value={dollars(s.overpayment_to_credit)}
-              />
-            ) : null}
+            <Text style={styles.summaryHeader}>Amount owing</Text>
+            {AGE_BUCKETS.map((b) => (
+              <SummaryRow key={b.key} label={b.label} value={dollars(s.buckets[b.key])} />
+            ))}
             <View style={styles.summaryTotal}>
-              <Text>Balance owing {formatDate(s.end)}</Text>
-              <Text>{dollars(s.closing_balance)}</Text>
+              <Text>Total owing</Text>
+              <Text>{dollars(s.total_owing)}</Text>
             </View>
-            {pastMonth ? (
-              <SummaryRow
-                label={`Balance owing as of ${formatDate(s.generated_on)}`}
-                value={dollars(s.balance_today)}
-                muted
-              />
-            ) : null}
-            {showCredit ? (
-              <SummaryRow label="Store credit available" value={dollars(sc.available_now)} muted />
-            ) : null}
           </View>
         </View>
 
-        {/* ---------------- Invoices this month ---------------- */}
-        <Section title={`Invoices — ${month}`} rows={s.invoices.length}>
-          <View style={styles.table}>
-            <View style={styles.headRow} fixed>
-              <Text style={[styles.th, styles.colDate]}>Date</Text>
-              <Text style={[styles.th, styles.colInv]}>Invoice #</Text>
-              <Text style={[styles.th, styles.colPlate]}>Plate / unit</Text>
-              <Text style={[styles.th, styles.colAmt]}>Amount</Text>
-              <Text style={[styles.th, styles.colAmt]}>Credit</Text>
-              <Text style={[styles.th, styles.colAmt]}>Paid</Text>
-              <Text style={[styles.th, styles.colAmt]}>Owing</Text>
-            </View>
-            {s.invoices.length === 0 ? (
-              <Text style={styles.empty}>No invoices this month.</Text>
-            ) : (
-              s.invoices.map((r, i) => (
-                <View key={r.id} style={i === s.invoices.length - 1 ? styles.rowLast : styles.row} wrap={false}>
-                  <Text style={[styles.td, styles.colDate]}>{formatDate(r.job_date)}</Text>
-                  <Text style={[styles.td, styles.colInv]}>{r.invoice_no}</Text>
-                  <Text style={[styles.td, styles.colPlate]}>{plateLabel(r.plate, r.unit_no)}</Text>
-                  <Text style={[styles.td, styles.colAmt]}>{money(r.total)}</Text>
-                  <Text style={[styles.td, styles.colAmt]}>{r.credit_applied ? money(r.credit_applied) : ""}</Text>
-                  <Text style={[styles.td, styles.colAmt]}>{money(r.paid)}</Text>
-                  <Text style={[r.owing > 0 ? styles.tdBold : styles.td, styles.colAmt]}>{money(r.owing)}</Text>
-                </View>
-              ))
-            )}
-            {s.invoices.length > 0 ? (
-              <View style={styles.footRow} wrap={false}>
-                <Text style={[styles.tdBold, styles.colDate]}>Total</Text>
-                <Text style={[styles.td, styles.colInv]} />
-                <Text style={[styles.td, styles.colPlate]} />
-                <Text style={[styles.tdBold, styles.colAmt]}>{money(invoiceTotals.total)}</Text>
-                <Text style={[styles.tdBold, styles.colAmt]}>{invoiceTotals.credit ? money(invoiceTotals.credit) : ""}</Text>
-                <Text style={[styles.tdBold, styles.colAmt]}>{money(invoiceTotals.paid)}</Text>
-                <Text style={[styles.tdBold, styles.colAmt]}>{money(invoiceTotals.owing)}</Text>
-              </View>
-            ) : null}
+        {/* ---------------- Unpaid invoices ---------------- */}
+        <View style={styles.table}>
+          <View style={styles.headRow} fixed>
+            <Text style={[styles.th, styles.colDate]}>Date</Text>
+            <Text style={[styles.th, styles.colInv]}>Invoice #</Text>
+            <Text style={[styles.th, styles.colPlate]}>Plate / unit</Text>
+            <Text style={[styles.th, styles.colShop]}>Location</Text>
+            <Text style={[styles.th, styles.colDays]}>Days</Text>
+            <Text style={[styles.th, styles.colAmt]}>Amount</Text>
+            <Text style={[styles.th, styles.colAmt]}>Owing</Text>
           </View>
-        </Section>
-
-        {/* ---------------- Payments received ---------------- */}
-        <Section title={`Payments received — ${month}`} rows={s.payments.length}>
-          <View style={styles.table}>
-            <View style={styles.headRow} fixed>
-              <Text style={[styles.th, styles.colDate]}>Date</Text>
-              <Text style={[styles.th, styles.colMethod]}>Method</Text>
-              <Text style={[styles.th, styles.colRef]}>Reference</Text>
-              <Text style={[styles.th, styles.colInv]}>Invoice #</Text>
-              <Text style={[styles.th, styles.colAmt]}>Amount</Text>
+          {s.invoices.length === 0 ? (
+            <Text style={styles.empty}>Nothing is owing.</Text>
+          ) : (
+            s.invoices.map((r, i) => (
+              <View key={r.id} style={i === s.invoices.length - 1 ? styles.rowLast : styles.row} wrap={false}>
+                <Text style={[styles.td, styles.colDate]}>{formatDate(r.job_date)}</Text>
+                <Text style={[styles.td, styles.colInv]}>{r.invoice_no}</Text>
+                <Text style={[styles.td, styles.colPlate]}>{plateLabel(r.plate, r.unit_no)}</Text>
+                <Text style={[styles.td, styles.colShop]}>{r.location_name ?? ""}</Text>
+                <Text style={[styles.td, styles.colDays]}>{r.age_days}</Text>
+                <Text style={[styles.td, styles.colAmt]}>{money(r.total)}</Text>
+                <Text style={[styles.tdBold, styles.colAmt]}>{money(r.owing)}</Text>
+              </View>
+            ))
+          )}
+          {s.invoices.length > 0 ? (
+            <View style={styles.footRow} wrap={false}>
+              <Text style={[styles.tdBold, styles.colDate]}>Total</Text>
+              <Text style={[styles.td, styles.colInv]} />
+              <Text style={[styles.td, styles.colPlate]} />
+              <Text style={[styles.td, styles.colShop]} />
+              <Text style={[styles.td, styles.colDays]} />
+              <Text style={[styles.td, styles.colAmt]} />
+              <Text style={[styles.tdBold, styles.colAmt]}>{money(s.total_owing)}</Text>
             </View>
-            {s.payments.length === 0 ? (
-              <Text style={styles.empty}>No payments received this month.</Text>
-            ) : (
-              s.payments.map((p, i) => (
-                <View key={p.key} style={i === s.payments.length - 1 ? styles.rowLast : styles.row} wrap={false}>
-                  <Text style={[styles.td, styles.colDate]}>{formatDate(p.paid_on)}</Text>
-                  <Text style={[styles.td, styles.colMethod]}>{paymentModeLabel(p.mode)}</Text>
-                  <Text style={[styles.td, styles.colRef]}>{p.reference ?? ""}</Text>
-                  <Text style={[styles.td, styles.colInv]}>{p.invoice_no}</Text>
-                  <Text style={[styles.td, styles.colAmt]}>{money(p.amount)}</Text>
-                </View>
-              ))
-            )}
-            {s.payments.length > 0 ? (
-              <View style={styles.footRow} wrap={false}>
-                <Text style={[styles.tdBold, styles.colDate]}>Total</Text>
-                <Text style={[styles.td, styles.colMethod]} />
-                <Text style={[styles.td, styles.colRef]} />
-                <Text style={[styles.td, styles.colInv]} />
-                <Text style={[styles.tdBold, styles.colAmt]}>{money(s.payments_total)}</Text>
-              </View>
-            ) : null}
-          </View>
-        </Section>
-
-        {/* ---------------- Earlier invoices still owing ---------------- */}
-        {s.earlier_owing.length > 0 ? (
-          <Section
-            title={`Earlier invoices still owing on ${formatDate(s.end)}`}
-            rows={s.earlier_owing.length}
-          >
-            <View style={styles.table}>
-              <View style={styles.headRow} fixed>
-                <Text style={[styles.th, styles.colDate]}>Date</Text>
-                <Text style={[styles.th, styles.colInv]}>Invoice #</Text>
-                <Text style={[styles.th, styles.colPlate]}>Plate / unit</Text>
-                <Text style={[styles.th, styles.colAmt]}>Amount</Text>
-                <Text style={[styles.th, styles.colAmt]}>Owing</Text>
-              </View>
-              {s.earlier_owing.map((r, i) => (
-                <View key={r.id} style={i === s.earlier_owing.length - 1 ? styles.rowLast : styles.row} wrap={false}>
-                  <Text style={[styles.td, styles.colDate]}>{formatDate(r.job_date)}</Text>
-                  <Text style={[styles.td, styles.colInv]}>{r.invoice_no}</Text>
-                  <Text style={[styles.td, styles.colPlate]}>{plateLabel(r.plate, r.unit_no)}</Text>
-                  <Text style={[styles.td, styles.colAmt]}>{money(r.total)}</Text>
-                  <Text style={[styles.tdBold, styles.colAmt]}>{money(r.owing)}</Text>
-                </View>
-              ))}
-              <View style={styles.footRow} wrap={false}>
-                <Text style={[styles.tdBold, styles.colDate]}>Total</Text>
-                <Text style={[styles.td, styles.colInv]} />
-                <Text style={[styles.td, styles.colPlate]} />
-                <Text style={[styles.td, styles.colAmt]} />
-                <Text style={[styles.tdBold, styles.colAmt]}>{money(earlierOwing)}</Text>
-              </View>
-            </View>
-          </Section>
-        ) : null}
-
-        {/* ---------------- Store credit ---------------- */}
-        {showCredit ? (
-          <View wrap={false}>
-            <Text style={styles.sectionTitle}>Store credit</Text>
-            <View style={styles.table}>
-              <View style={styles.headRow}>
-                <Text style={[styles.th, styles.colDate]}>Date</Text>
-                <Text style={[styles.th, styles.colDesc]}>Description</Text>
-                <Text style={[styles.th, styles.colInv]}>Invoice #</Text>
-                <Text style={[styles.th, styles.colAmt]}>Amount</Text>
-              </View>
-              <View style={styles.row}>
-                <Text style={[styles.td, styles.colDate]}>{formatDate(s.start)}</Text>
-                <Text style={[styles.td, styles.colDesc]}>Credit at the start of the month</Text>
-                <Text style={[styles.td, styles.colInv]} />
-                <Text style={[styles.td, styles.colAmt]}>{money(sc.opening)}</Text>
-              </View>
-              {sc.lines.map((l) => (
-                <View key={l.id} style={styles.row}>
-                  <Text style={[styles.td, styles.colDate]}>{formatDate(l.date)}</Text>
-                  <Text style={[styles.td, styles.colDesc]}>{l.description}</Text>
-                  <Text style={[styles.td, styles.colInv]}>{l.invoice_no ?? ""}</Text>
-                  <Text style={[styles.td, styles.colAmt]}>{money(l.amount)}</Text>
-                </View>
-              ))}
-              <View style={styles.footRow}>
-                <Text style={[styles.tdBold, styles.colDate]}>{formatDate(s.end)}</Text>
-                <Text style={[styles.tdBold, styles.colDesc]}>Credit at the end of the month</Text>
-                <Text style={[styles.td, styles.colInv]} />
-                <Text style={[styles.tdBold, styles.colAmt]}>{money(sc.closing)}</Text>
-              </View>
-            </View>
-          </View>
-        ) : null}
+          ) : null}
+        </View>
 
         <Text style={styles.note}>
-          Amounts in Canadian dollars, taxes included. Paid and owing amounts are as of{" "}
-          {formatDate(s.end)}
-          {pastMonth ? "; payments received after that show in the balance as of today" : ""}.
+          Amounts in Canadian dollars, taxes included. Unpaid invoices dated up to{" "}
+          {formatDate(s.through)}, as of {formatDate(s.as_of)}. Days are counted from the invoice date.
           {s.shop.phone ? ` Questions about this statement? Call ${s.shop.phone}.` : ""}
           {s.shops_only ? ` Covers invoices from ${s.shops_only.join(", ") || "this shop"} only.` : ""}
         </Text>
 
         <View style={styles.foot} fixed>
           <Text>
-            {s.customer.name} · Statement {month} · Printed {formatDateTime(new Date())}
+            {s.customer.name} · Statement {formatDate(s.as_of)} · Printed {formatDateTime(new Date())}
           </Text>
           <Text render={({ pageNumber, totalPages }) => `Page ${pageNumber} of ${totalPages}`} />
         </View>

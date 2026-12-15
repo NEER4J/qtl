@@ -5,7 +5,7 @@ import { getStatementShareLink } from "@/lib/actions/statements";
 import { formatDate, formatMoney } from "@/lib/utils/format";
 
 /**
- * Print, Download and Email for a monthly customer statement (client
+ * Print, Download and Email for a customer statement (client
  * 2026-10-20) — the same buttons and email dialog as an invoice.
  */
 export function StatementActions({
@@ -15,7 +15,7 @@ export function StatementActions({
   customerName,
   customerEmail,
   statementDate,
-  closingBalance,
+  totalOwing,
   shopName,
 }: {
   customerId: string;
@@ -25,26 +25,26 @@ export function StatementActions({
   monthLabel: string;
   customerName: string;
   customerEmail: string | null;
-  /** Last day of the month (YYYY-MM-DD). */
+  /** The day the amounts are as of (YYYY-MM-DD). */
   statementDate: string;
-  closingBalance: number;
+  totalOwing: number;
   shopName: string;
 }) {
   return (
     <PdfShareActions
       pdfUrl={`/api/statements/${customerId}/pdf?month=${month}`}
       email={{
-        title: `Email the ${monthLabel} statement`,
+        title: `Email the statement (invoices up to ${monthLabel})`,
         defaultTo: customerEmail,
         noAddressHint: "No email on this customer — type one in.",
         linkKey: `${customerId}:${month}`,
         getLink: () => getStatementShareLink(customerId, month),
-        subject: `Statement for ${monthLabel} — ${shopName}`,
+        subject: `Statement ${formatDate(statementDate)} — ${shopName}`,
         body: (link) =>
           [
             `Hello ${customerName},`,
             "",
-            `Here is your statement for ${monthLabel}. The balance owing on ${formatDate(statementDate)} was ${formatMoney(closingBalance)}.`,
+            `Here is your statement of unpaid invoices. The amount owing as of ${formatDate(statementDate)} is ${formatMoney(totalOwing)}.`,
             "",
             `View or download it here (the link works for ${link.days} days):`,
             link.url,

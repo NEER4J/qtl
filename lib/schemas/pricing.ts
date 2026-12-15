@@ -131,8 +131,14 @@ export const CreateOilTypeInput = z.object({
   mhsw_bulk_per_litre: z.coerce.number().min(0, "Must be ≥ 0").max(99).optional(),
   mhsw_gallon_per_jug: z.coerce.number().min(0, "Must be ≥ 0").max(99).optional(),
   mhsw_retail_per_litre: z.coerce.number().min(0, "Must be ≥ 0").max(99).optional(),
+  // MHSW paid when buying (0171).
+  mhsw_buy_per_litre: z.coerce.number().min(0, "Must be ≥ 0").max(99).optional(),
+  mhsw_buy_per_jug: z.coerce.number().min(0, "Must be ≥ 0").max(99).optional(),
 });
 export type CreateOilTypeInput = z.infer<typeof CreateOilTypeInput>;
+
+/** The 0171 columns, for saving to a database without them. */
+export const OIL_BUY_MHSW_FIELDS = ["mhsw_buy_per_litre", "mhsw_buy_per_jug"] as const;
 
 /** The 0170 columns, for saving to a database without them. */
 export const OIL_SELL_OPTION_FIELDS = [

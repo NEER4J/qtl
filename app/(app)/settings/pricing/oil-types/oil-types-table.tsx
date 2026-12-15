@@ -17,6 +17,7 @@ import {
 import { toggleOilTypeActive } from "@/lib/actions/pricing";
 import type { OilGroup, OilType } from "@/lib/db/types";
 import { formatMoney } from "@/lib/utils/format";
+import { oilLineRateOrNull } from "@/lib/utils/oil-rate";
 
 import { OilTypeFormDialog } from "./oil-type-form-dialog";
 
@@ -31,35 +32,30 @@ export function OilTypesTable({
   const [creating, setCreating] = useState(false);
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [, startTransition] = useTransition();
-  // Still the fallback for any grade not in a group — the flag lives on, it is
-  // just no longer edited here. See oilLineRate.
-  const currentBase = oilTypes.find((o) => o.is_base);
-
   const groupOf = (oil: OilType) =>
     oil.oil_group_id ? oilGroups.find((g) => g.id === oil.oil_group_id) ?? null : null;
 
   /**
    * What a bulk sales line of this grade is actually charged per litre, and
-   * why. Mirrors oilLineRate's chain exactly: the group's rate, else the base
-   * grade's, else the oil's own.
+   * why (lib/utils/oil-rate.ts). null = no price set.
    */
-  const chargedRate = (oil: OilType): { rate: number; source: string } => {
+  const chargedRate = (oil: OilType): { rate: number | null; source: string } => {
     const g = groupOf(oil);
     // The sales picker only loads ACTIVE groups, so an inactive group's rate is
     // never charged — show the fallback it actually gets.
-    if (g && g.active && g.bulk_price_per_litre != null) {
-      return {
-        rate: Number(g.bulk_price_per_litre),
-        source: g.pricing_mode === "highest_cost" ? `${g.name} · highest cost` : g.name,
-      };
-    }
-    if (currentBase) {
-      return {
-        rate: Number(currentBase.bulk_cost_per_litre),
-        source: !g ? "base grade" : !g.active ? "group inactive" : "group has no rate",
-      };
-    }
-    return { rate: Number(oil.bulk_cost_per_litre), source: "own cost" };
+    const active = oilGroups.filter((x) => x.active);
+    const rate = oilLineRateOrNull(oilTypes, oil, "bulk", active);
+    let source: string;
+    if (oil.bulk_price_per_litre != null) source = "own price";
+    else if (g && g.active) {
+      source =
+        rate == null
+          ? "set a price here or on the group"
+          : g.pricing_mode === "highest_cost"
+            ? `${g.name} · highest cost`
+            : g.name;
+    } else source = g ? "group inactive" : "base grade";
+    return { rate, source };
   };
 
   const handleToggle = (oil: OilType) => {
@@ -131,7 +127,11 @@ export function OilTypesTable({
                       const { rate, source } = chargedRate(oil);
                       return (
                         <>
-                          <span className="font-medium">{formatMoney(rate)}</span>
+                          {rate == null ? (
+                            <span className="font-medium text-amber-600">No price set</span>
+                          ) : (
+                            <span className="font-medium">{formatMoney(rate)}</span>
+                          )}
                           <span className="block text-[10px] font-normal text-muted-foreground">
                             {source}
                           </span>

@@ -48,11 +48,11 @@ import { LocationAccessField } from "./location-access-field";
 import { PermissionsMatrix } from "./permissions-matrix";
 
 const ROLE_OPTIONS: { value: UserRole; label: string; helper: string }[] = [
-  { value: "owner", label: "Owner", helper: "Full access to all business data and every location, EXCEPT the Settings section. Logs in with email." },
+  { value: "owner", label: "Owner", helper: "Full access to all business data and every location, EXCEPT the Settings section. Logs in with a username (email optional)." },
   { value: "co_owner", label: "Admin", helper: "Full access to everything, including Settings — manages the whole platform. Logs in with a username (email optional)." },
   { value: "manager", label: "Manager", helper: "Manages one location. Logs in with username." },
   { value: "supervisor", label: "Supervisor", helper: "Same access as a manager, for one location. Logs in with username." },
-  { value: "accountant", label: "Accountant", helper: "Cross-location access to expenses and payroll. Logs in with email." },
+  { value: "accountant", label: "Accountant", helper: "Cross-location access to expenses and payroll. Logs in with a username (email optional)." },
   { value: "staff", label: "Staff", helper: "Front-line user at one location. Logs in with username." },
   { value: "technician", label: "Technician", helper: "Same access as front-line staff, for one location. Logs in with username." },
   { value: "employee", label: "Employee", helper: "Can only see own pay stubs. Logs in with username." },
@@ -231,7 +231,7 @@ export function InviteUserDialog({
                   )}
                 />
 
-                {/* Identity field: username for team members, email for owner/accountant. */}
+                {/* Identity field: username for every role, email optional. */}
                 {usernameMode ? (
                   <>
                     <FormField

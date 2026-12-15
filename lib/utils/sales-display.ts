@@ -101,34 +101,76 @@ export interface FoldableLine extends GroupableLine {
   auto_fee?: string | null;
   is_extra_oil?: boolean;
   is_customer_supplied?: boolean;
+  /** Set on an oil line moved into a package row by foldOilChange. */
+  folded_oil?: boolean;
+}
+
+/** "40 L" / "3 gal" for an oil line. */
+export function oilQtyText(it: FoldableLine): string {
+  return `${Number(it.quantity)} ${it.oil_container === "gallon" ? "gal" : "L"}`;
 }
 
 /**
- * Show an oil and its volume tier premium as ONE line (client 2026-10-20 —
- * "show the oil and tier price as one; the other can be marked Included").
- * When the job's tier premium belongs to a single oil line, the two share a
- * display-only group so buildDisplayRows collapses them like a package: one
- * line with the combined amount, both listed under it as "Included". With
- * several oils the premium covers all of them, so it stays on its own line.
+ * Show an oil change as ONE line: package + oil + volume tier premium (client
+ * 2026-11-24, again 2026-12-03). The oil and the premium join the engine's
+ * package (the first package with no oil of its own — a Trans & Diff package
+ * carries its own), whether or not there is a premium. With no such package
+ * the oil and premium still show as one line.
+ *
+ * Which oil: the job's oil-change oil (every line of it); on a job without
+ * one, the only oil line. Retail oil, extra oil past the engine's capacity,
+ * returns and customer-supplied oil stay on their own lines.
+ *
  * Display only — the stored lines, HST and reports don't change.
  */
-export function foldOilTier<T extends FoldableLine>(items: T[]): T[] {
-  const tiers = items.filter((it) => it.auto_fee === "oil_tier_premium");
-  if (tiers.length !== 1) return items;
-  const oils = items.filter(
+export function foldOilChange<T extends FoldableLine>(
+  items: T[],
+  jobOilTypeId?: string | null,
+): (T & { folded_oil?: boolean })[] {
+  const sold = items.filter(
     (it) =>
       it.oil_type_id &&
       packageGroupKey(it) == null &&
       !it.auto_fee &&
       !it.is_extra_oil &&
+      it.oil_container !== "retail" &&
       !it.is_customer_supplied &&
       Number(it.unit_price) >= 0,
   );
-  if (oils.length !== 1) return items;
+  const ofJob = jobOilTypeId ? sold.filter((it) => it.oil_type_id === jobOilTypeId) : [];
+  const oils = ofJob.length > 0 ? ofJob : sold.length === 1 ? sold : [];
+  if (oils.length === 0) return items;
+  const tiers = items.filter((it) => it.auto_fee === "oil_tier_premium");
+
+  // The engine's package: a package none of whose lines is an oil.
+  const withOil = new Set(items.filter((it) => it.oil_type_id).map((it) => packageGroupKey(it)));
+  const host = items.find((it) => {
+    const key = packageGroupKey(it);
+    return key != null && !withOil.has(key);
+  });
+
+  if (host) {
+    const hostKey = packageGroupKey(host);
+    const moved = new Set<T>([...oils, ...tiers]);
+    const join = (it: T): T & { folded_oil?: boolean } => ({
+      ...it,
+      package_group: hostKey,
+      package_label: host.package_label,
+      folded_oil: oils.includes(it),
+    });
+    const rest = items.filter((it) => !moved.has(it));
+    let after = 0;
+    rest.forEach((it, i) => {
+      if (packageGroupKey(it) === hostKey) after = i + 1;
+    });
+    return [...rest.slice(0, after), ...oils.map(join), ...tiers.map(join), ...rest.slice(after)];
+  }
+
+  // No package: one oil and its premium share a row of their own.
+  if (oils.length !== 1 || tiers.length !== 1) return items;
   const oil = oils[0]!;
   const tier = tiers[0]!;
-  const unit = oil.oil_container === "gallon" ? "gal" : "L";
-  const label = `${oil.description} × ${Number(oil.quantity)} ${unit} (incl. volume tier)`;
+  const label = `${oil.description} × ${oilQtyText(oil)} (incl. volume tier)`;
   const key = `${OIL_TIER_GROUP}${oil.oil_type_id}`;
   // The premium sits right under its oil, wherever it was on the job.
   const rest = items.filter((it) => it !== tier);

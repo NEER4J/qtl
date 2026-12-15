@@ -48,6 +48,7 @@ import {
   autoCharges,
   reconcileAutoLines,
   splitExtraOil,
+  swapInPlace,
   AUTO_FEES,
   AUTO_FEE_LABEL,
   type AutoFee,
@@ -86,6 +87,7 @@ import {
   newLineItem,
   oilLineItem,
   oilLineDescription,
+  needsOilPrice,
   packageLineItems,
   type LineItem,
 } from "./sales-line-items";
@@ -798,7 +800,8 @@ export function SalesJobForm({
         );
       }
 
-      const kept = lineItemsRef.current.filter((it) => !ocAutoKeysRef.current.has(it.key));
+      const current = lineItemsRef.current;
+      const kept = current.filter((it) => !ocAutoKeysRef.current.has(it.key));
       const added: LineItem[] = [];
       if (pkg && !kept.some((it) => it.package_label === pkg.name)) added.push(...packageLineItems(pkg));
       // Extra oil doesn't count as the oil change's oil — it's litres past capacity.
@@ -825,7 +828,12 @@ export function SalesJobForm({
               .filter(Boolean)
               .join(" + "),
       );
-      handleLineItemsChangeRef.current([...kept.filter((it) => !extras.includes(it)), ...added]);
+      // The new package and oil take the place of the ones they replace, ahead
+      // of the automatic charges — so switching to Gallon keeps the same order
+      // as Bulk (client 2026-12-03).
+      handleLineItemsChangeRef.current(
+        swapInPlace(current, kept.filter((it) => !extras.includes(it)), added),
+      );
     })();
     return () => {
       cancelled = true;
@@ -1061,6 +1069,12 @@ export function SalesJobForm({
         return;
       }
       splitPendingRef.current = false;
+    }
+    // Never save oil at $0 just because no price was set for it.
+    const unpriced = lineItems.find((it) => needsOilPrice(it, oilTypes, oilGroups));
+    if (unpriced) {
+      toast.error(`No price is set for ${unpriced.description}. Type its price, then save.`);
+      return;
     }
     if (addingNewCustomer && !values.billing_name.trim()) {
       form.setError("billing_name", { message: "Billing name is required" });
@@ -2059,6 +2073,7 @@ export function SalesJobForm({
                 onChange={handleLineItemsChange}
                 oilTypes={oilTypes}
                 oilGroups={oilGroups}
+                oilChangeOilTypeId={isOilChange ? oilTypeId : null}
               />
             </div>
             {waivedCharges.map((c) => (

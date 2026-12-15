@@ -13,15 +13,13 @@ import {
   buildStatementFigures,
   type StatementFigures,
   type StatementJobInput,
-  type StatementLedgerInput,
 } from "@/lib/utils/statement";
 import { todayISO } from "@/lib/utils/tz";
 import type { Customer } from "@/lib/db/types";
 
 // ============================================================================
-// Monthly customer statement (client 2026-10-20) — one page per customer per
-// month: opening balance, the month's invoices and payments, store credit,
-// closing balance. Printed, downloaded and emailed like an invoice. The
+// Customer statement — what one customer still owes, by age and shop (client
+// 2026-12-03). Printed, downloaded and emailed like an invoice. The
 // arithmetic lives in lib/utils/statement.ts.
 // ============================================================================
 
@@ -45,8 +43,8 @@ export interface CustomerMonthlyStatement extends StatementFigures {
     email: string | null;
     gst: string | null;
   };
-  /** Ontario date it was produced. */
-  generated_on: string;
+  /** Unused store credit on the account — shown to staff, not on the paper. */
+  store_credit_available: number;
   /**
    * Set when the viewer can't see every shop: invoices are read with their
    * access, so only these shops' invoices are on it and the balances may be
@@ -85,16 +83,15 @@ export async function getCustomerMonthlyStatement(
   if (!MONTH_RE.test(month)) throw new Error("Month must be YYYY-MM.");
   const supabase = await createClient();
 
-  type JobRow = Omit<StatementJobInput, "payments"> & {
+  type ShopName = { name: string | null; invoice_name: string | null };
+  type JobRow = Omit<StatementJobInput, "payments" | "location_name"> & {
     sales_payments: StatementJobInput["payments"];
-  };
-  type LedgerRow = Omit<StatementLedgerInput, "job"> & {
-    sales_jobs: StatementLedgerInput["job"] | StatementLedgerInput["job"][];
+    locations: ShopName | ShopName[] | null;
   };
 
-  // Every invoice the customer has, not just the month's: the opening
-  // balance is everything still owing from before it. Paged — a fleet
-  // account can pass the 1,000-row cap.
+  // Every invoice the customer has, not just the month's: an old unpaid one
+  // belongs on every statement until it is paid. Paged — a fleet account can
+  // pass the 1,000-row cap.
   const [custRes, jobRows, ledgerRows, locations] = await Promise.all([
     supabase.from("customers").select("*").eq("id", customerId).maybeSingle(),
     fetchAllRowsParallel<JobRow>((lo, hi, count) =>
@@ -103,6 +100,7 @@ export async function getCustomerMonthlyStatement(
         .select(
           `id, job_date, invoice_no, total, credit_applied, paid_amount, payment_mode,
            license_plate, unit_no, location_id,
+           locations:location_id(name, invoice_name),
            sales_payments(id, paid_on, amount, mode, transaction_id, notes, created_at)`,
           { count },
         )
@@ -112,13 +110,10 @@ export async function getCustomerMonthlyStatement(
         .order("id")
         .range(lo, hi),
     ),
-    fetchAllRowsParallel<LedgerRow>((lo, hi, count) =>
+    fetchAllRowsParallel<{ amount: number | string }>((lo, hi, count) =>
       supabase
         .from("customer_credit_ledger")
-        .select(
-          "id, amount, notes, created_at, sales_job_id, sales_jobs:sales_job_id(job_date, invoice_no, total, deactivated_at)",
-          { count },
-        )
+        .select("amount", { count })
         .eq("customer_id", customerId)
         .order("created_at")
         .order("id")
@@ -132,12 +127,14 @@ export async function getCustomerMonthlyStatement(
 
   const figures = buildStatementFigures({
     month,
-    jobs: jobRows.map(({ sales_payments, ...j }) => ({ ...j, payments: sales_payments })),
-    ledger: ledgerRows.map(({ sales_jobs, ...l }) => ({
-      ...l,
-      job: Array.isArray(sales_jobs) ? (sales_jobs[0] ?? null) : sales_jobs,
-    })),
+    today: todayISO(),
+    jobs: jobRows.map(({ sales_payments, locations: shop, ...j }) => {
+      const s = Array.isArray(shop) ? shop[0] : shop;
+      return { ...j, location_name: s?.name || s?.invoice_name || null, payments: sales_payments };
+    }),
   });
+  const storeCredit =
+    ledgerRows.reduce((sum, r) => sum + Math.round(Number(r.amount) * 100), 0) / 100;
 
   // Letterhead: the customer's home shop, else where they were last served,
   // else the user's own.
@@ -172,7 +169,7 @@ export async function getCustomerMonthlyStatement(
       // The business number alone — "RT 001" is the account suffix (as on the invoice).
       gst: shopLoc?.hst_number?.replace(/\s*RT\s*\d+\s*$/i, "") || null,
     },
-    generated_on: todayISO(),
+    store_credit_available: storeCredit,
     shops_only: shopsOnly,
   };
 }

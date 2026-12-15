@@ -28,13 +28,16 @@ const usernameField = z
   .nullable()
   .optional();
 
-/** Roles that authenticate by username. Owner and accountant log in with a
- *  real email; everyone else — including the co_owner "Admin" — logs in with a
- *  username. For these roles email is OPTIONAL: if provided it becomes the
- *  account's real auth email (so they can sign in with the username OR that
- *  email); if omitted, a synthetic <username>@team.qtl.app address is used
- *  under the hood so Supabase Auth still has an address. */
-export const USERNAME_LOGIN_ROLES = ["co_owner", "manager", "supervisor", "staff", "technician", "employee"] as const;
+/** Roles that authenticate by username — every role (client 2026-12-15: "all
+ *  users without email"; the owner was asked for on 2026-11-25). Email is
+ *  OPTIONAL for all of them: if provided it becomes the account's real auth
+ *  email (so they can sign in with the username OR that email, and password
+ *  reset emails work); if omitted, a synthetic <username>@team.qtl.app address
+ *  is used under the hood so Supabase Auth still has an address.
+ *
+ *  Existing owner / accountant accounts keep their real email and keep working
+ *  unchanged; they only need a username added on the Users page to drop it. */
+export const USERNAME_LOGIN_ROLES = ["owner", "co_owner", "manager", "supervisor", "accountant", "staff", "technician", "employee"] as const;
 type UsernameRole = (typeof USERNAME_LOGIN_ROLES)[number];
 
 export function isUsernameRole(role: string): role is UsernameRole {

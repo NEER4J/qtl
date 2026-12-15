@@ -338,6 +338,9 @@ export function ExpenseLineItems({
         description: `${oilLabelWithCode(oil)} (${container})`,
         quantity: 1,
         unit_cost,
+        // What the supplier charges as MHSW on this oil (0171), editable.
+        mhsw_unit:
+          Number(container === "gallon" ? oil.mhsw_buy_per_jug : oil.mhsw_buy_per_litre) || 0,
       }),
     ]);
   };

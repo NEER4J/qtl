@@ -47,7 +47,7 @@ export function StatementPicker({
         />
       </div>
       <div className="flex flex-col gap-1">
-        <Label className="text-xs text-muted-foreground">Month</Label>
+        <Label className="text-xs text-muted-foreground">Invoices up to end of</Label>
         <Select value={month} onValueChange={(m) => go(customerId, m)}>
           <SelectTrigger className="h-9 w-44">
             <SelectValue />

@@ -61,7 +61,7 @@ const REPORTS = [
     href: "/reports/customer-statement",
     icon: ScrollText,
     description:
-      "Monthly statement per customer: opening balance, invoices, payments, store credit, closing balance. Print, PDF or email.",
+      "What a customer still owes: unpaid invoices by age (30, 60, 90 days) and location. Print, PDF or email.",
     roles: ["owner", "co_owner", "manager", "accountant"],
   },
   {

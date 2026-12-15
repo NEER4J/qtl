@@ -1,27 +1,36 @@
 /**
- * Monthly customer statement — the arithmetic (client 2026-10-20). Pure, so
- * the server action, the PDF and a reconciliation script all agree.
+ * Customer statement — the arithmetic. Pure, so the server action and the PDF
+ * agree.
  *
- * The model, per invoice (non-deactivated sales_jobs row):
- *   due      = total − store credit applied, never below 0. A return invoice
- *              (negative total) owes nothing; its value is store credit, which
- *              the ledger carries (syncJobCreditLedger), so it is shown there.
- *   tenders  = its sales_payments rows (legacy jobs: paid_amount on the job
- *              date — lib/utils/job-tenders.ts).
- *   applied  = tenders received so far, capped at `due`. Anything beyond is an
- *              overpayment, which became store credit (migration 0127).
- *   owing    = due − applied.
- * A payment dated before its invoice (a deposit, or a back-dated entry) counts
- * from the invoice date, so it can't fall into a month the invoice isn't in.
+ * A statement lists ONLY what is still owing (client 2026-11-19 and
+ * 2026-12-03: "just outstanding, 30 days, 60 days"): no payments, no settled
+ * invoices, no opening or closing balance.
  *
- * Opening balance = owing at the first of the month on invoices dated before
- * it; closing = owing at the first of next month. They always reconcile:
- *   closing = opening + invoices − credit applied − payments + overpayment.
+ * Per invoice (non-deactivated sales_jobs row):
+ *   due    = total − store credit applied, never below 0. A return invoice
+ *            (negative total) owes nothing; its value is store credit.
+ *   paid   = its sales_payments rows (legacy jobs: paid_amount on the job
+ *            date — lib/utils/job-tenders.ts), capped at `due`.
+ *   owing  = due − paid. Listed only when above 0.
+ *
+ * The month picks which invoices are on it: those dated up to the end of that
+ * month. What is owing, and the age in days, are as of TODAY — so a statement
+ * for November sent in December never asks for an invoice paid since.
  */
-import { jobTenders, type PaymentRowLike, type Tender } from "@/lib/utils/job-tenders";
-import { toISODate } from "@/lib/utils/tz";
+import { jobTenders, type PaymentRowLike } from "@/lib/utils/job-tenders";
 
 export const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+/** Age groups, in days since the invoice date. Same boundaries as the
+ *  Outstanding Invoices report. */
+export const AGE_BUCKETS = [
+  { key: "d0_30", label: "0–30 days", max: 30 },
+  { key: "d31_60", label: "31–60 days", max: 60 },
+  { key: "d61_90", label: "61–90 days", max: 90 },
+  { key: "d90_plus", label: "Over 90 days", max: Infinity },
+] as const;
+
+export type AgeBucket = (typeof AGE_BUCKETS)[number]["key"];
 
 export interface StatementJobInput {
   id: string;
@@ -34,22 +43,9 @@ export interface StatementJobInput {
   license_plate: string | null;
   unit_no: string | null;
   location_id: string | null;
+  /** The shop the invoice is from. */
+  location_name: string | null;
   payments: PaymentRowLike[] | null;
-}
-
-export interface StatementLedgerInput {
-  id: string;
-  amount: number | string;
-  notes: string | null;
-  created_at: string;
-  sales_job_id: string | null;
-  /** The linked invoice, deactivated or not. */
-  job: {
-    job_date: string;
-    invoice_no: string;
-    total: number | string;
-    deactivated_at: string | null;
-  } | null;
 }
 
 export interface StatementInvoiceLine {
@@ -58,60 +54,26 @@ export interface StatementInvoiceLine {
   invoice_no: string;
   plate: string | null;
   unit_no: string | null;
+  location_name: string | null;
   total: number;
-  credit_applied: number;
-  /** Payments applied by the end of the month. */
-  paid: number;
-  /** Still owing at the end of the month. */
   owing: number;
-}
-
-export interface StatementPaymentLine {
-  key: string;
-  paid_on: string;
-  mode: string | null;
-  reference: string | null;
-  notes: string | null;
-  job_id: string;
-  invoice_no: string;
-  amount: number;
-  legacy: boolean;
-}
-
-export interface StatementCreditLine {
-  id: string;
-  date: string;
-  description: string;
-  invoice_no: string | null;
-  amount: number;
+  /** Days from the invoice date to today. */
+  age_days: number;
+  bucket: AgeBucket;
 }
 
 export interface StatementFigures {
   month: string;
-  /** First day of the month and the first day of the next (exclusive). */
-  start: string;
-  next: string;
-  /** Last day of the month — the statement date. */
-  end: string;
-  opening_balance: number;
-  invoices_total: number;
-  credit_applied_total: number;
-  payments_total: number;
-  /** Part of this month's payments that went past what was owed → store credit. */
-  overpayment_to_credit: number;
-  closing_balance: number;
-  /** Owing on every invoice right now, payments after the month included. */
-  balance_today: number;
+  /** Invoices dated up to this day are on the statement: the month's last day,
+   *  or today for the current month. */
+  through: string;
+  /** The day the amounts and ages are worked out (today). */
+  as_of: string;
   invoices: StatementInvoiceLine[];
-  payments: StatementPaymentLine[];
-  /** Invoices from before the month still owing at its end. */
-  earlier_owing: StatementInvoiceLine[];
-  store_credit: {
-    opening: number;
-    closing: number;
-    available_now: number;
-    lines: StatementCreditLine[];
-  };
+  total_owing: number;
+  buckets: Record<AgeBucket, number>;
+  /** Owing on invoices dated after `through` — not on the statement. */
+  later_owing: number;
 }
 
 const cents = (v: number | string | null | undefined) => Math.round(Number(v ?? 0) * 100);
@@ -141,173 +103,78 @@ export function previousMonth(today: string): string {
   return d.toISOString().slice(0, 7);
 }
 
-interface PreparedJob {
-  job: StatementJobInput;
-  due: number; // cents
-  /** Tenders with the date they count from, oldest first. */
-  tenders: (Tender & { effective: string })[];
+/** Whole days between two YYYY-MM-DD dates, never negative. */
+function daysBetween(from: string, to: string): number {
+  const ms = Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`);
+  return Number.isFinite(ms) ? Math.max(0, Math.round(ms / 86_400_000)) : 0;
 }
 
-/** Cents applied to the invoice by payments counted before `before`. */
-function appliedBefore(p: PreparedJob, before: string | null): number {
-  let sum = 0;
-  for (const t of p.tenders) {
-    if (before && t.effective >= before) break;
-    sum += cents(t.amount);
-  }
-  return Math.min(sum, p.due);
+export function ageBucket(days: number): AgeBucket {
+  return AGE_BUCKETS.find((b) => days <= b.max)!.key;
 }
 
 export function buildStatementFigures(input: {
   month: string;
+  /** Today in Ontario, YYYY-MM-DD. */
+  today: string;
   jobs: readonly StatementJobInput[];
-  ledger: readonly StatementLedgerInput[];
 }): StatementFigures {
-  const { month } = input;
-  const { start, next, end } = monthBounds(month);
+  const { month, today } = input;
+  const { end } = monthBounds(month);
+  const through = end < today ? end : today;
 
-  const prepared: PreparedJob[] = input.jobs.map((job) => {
+  const invoices: StatementInvoiceLine[] = [];
+  const buckets: Record<AgeBucket, number> = { d0_30: 0, d31_60: 0, d61_90: 0, d90_plus: 0 };
+  let total = 0;
+  let later = 0;
+
+  for (const job of input.jobs) {
     const due = Math.max(0, cents(job.total) - cents(job.credit_applied));
-    const tenders = jobTenders(
+    const paid = jobTenders(
       { job_date: job.job_date, paid_amount: job.paid_amount, payment_mode: job.payment_mode },
       job.payments,
-    )
-      .map((t) => ({ ...t, effective: t.paid_on < job.job_date ? job.job_date : t.paid_on }))
-      .sort((a, b) => a.effective.localeCompare(b.effective) || (a.created_at ?? "").localeCompare(b.created_at ?? ""));
-    return { job, due, tenders };
-  });
-
-  const line = (p: PreparedJob, at: string): StatementInvoiceLine => {
-    const applied = appliedBefore(p, at);
-    return {
-      id: p.job.id,
-      job_date: p.job.job_date,
-      invoice_no: p.job.invoice_no,
-      plate: p.job.license_plate,
-      unit_no: p.job.unit_no,
-      total: dollars(cents(p.job.total)),
-      credit_applied: dollars(cents(p.job.credit_applied)),
-      paid: dollars(applied),
-      owing: dollars(p.due - applied),
-    };
-  };
-
-  let opening = 0;
-  let closing = 0;
-  let today = 0;
-  let invoicesTotal = 0;
-  let creditApplied = 0;
-  let paymentsTotal = 0;
-  let appliedInMonth = 0;
-  const invoices: StatementInvoiceLine[] = [];
-  const earlier: StatementInvoiceLine[] = [];
-  const payments: StatementPaymentLine[] = [];
-
-  for (const p of prepared) {
-    const d = p.job.job_date;
-    today += p.due - appliedBefore(p, null);
-    if (d >= next) continue;
-
-    const appliedAtNext = appliedBefore(p, next);
-    closing += p.due - appliedAtNext;
-    if (d < start) {
-      const appliedAtStart = appliedBefore(p, start);
-      opening += p.due - appliedAtStart;
-      appliedInMonth += appliedAtNext - appliedAtStart;
-      if (p.due - appliedAtNext > 0) earlier.push(line(p, next));
-    } else {
-      appliedInMonth += appliedAtNext;
-      // Returns (negative totals) are store credit — listed under it, not here.
-      // $0 invoices (free / warranty work) are listed; they owe nothing.
-      if (cents(p.job.total) >= 0) {
-        invoicesTotal += cents(p.job.total);
-        creditApplied += cents(p.job.credit_applied);
-        invoices.push(line(p, next));
-      }
+    ).reduce((sum, t) => sum + cents(t.amount), 0);
+    const owing = due - Math.min(paid, due);
+    if (owing <= 0) continue;
+    // An invoice dated ahead of today is still part of the current month's.
+    if (job.job_date > end) {
+      later += owing;
+      continue;
     }
 
-    for (const t of p.tenders) {
-      if (t.effective < start || t.effective >= next) continue;
-      paymentsTotal += cents(t.amount);
-      payments.push({
-        key: t.id ?? `legacy-${p.job.id}`,
-        paid_on: t.paid_on,
-        mode: t.mode,
-        reference: t.transaction_id,
-        notes: t.notes,
-        job_id: p.job.id,
-        invoice_no: p.job.invoice_no,
-        amount: t.amount,
-        legacy: t.legacy,
-      });
-    }
+    const age = daysBetween(job.job_date, today);
+    const bucket = ageBucket(age);
+    buckets[bucket] += owing;
+    total += owing;
+    invoices.push({
+      id: job.id,
+      job_date: job.job_date,
+      invoice_no: job.invoice_no,
+      plate: job.license_plate,
+      unit_no: job.unit_no,
+      location_name: job.location_name,
+      total: dollars(cents(job.total)),
+      owing: dollars(owing),
+      age_days: age,
+      bucket,
+    });
   }
-
-  // --- Store credit. Ledger rows are rewritten whenever an invoice is edited,
-  // so created_at can be months after the fact; date each movement by what
-  // caused it instead: the invoice date for credit issued on a return or
-  // applied to an invoice, the last payment for an overpayment, and the
-  // entry's own date for anything else (manual entries, deactivation reversals).
-  const lastTender = new Map<string, string>();
-  for (const p of prepared) {
-    const t = p.tenders[p.tenders.length - 1];
-    if (t) lastTender.set(p.job.id, t.effective);
-  }
-  const creditLines: StatementCreditLine[] = [];
-  let creditOpening = 0;
-  let creditClosing = 0;
-  let creditNow = 0;
-  for (const row of input.ledger) {
-    const amount = cents(row.amount);
-    const job = row.job;
-    let date: string;
-    if (job && !job.deactivated_at) {
-      const overpayment = amount > 0 && cents(job.total) > 0;
-      date = overpayment
-        ? (lastTender.get(row.sales_job_id ?? "") ?? job.job_date)
-        : job.job_date;
-    } else {
-      date = toISODate(new Date(row.created_at));
-    }
-    creditNow += amount;
-    if (date < start) creditOpening += amount;
-    if (date < next) creditClosing += amount;
-    if (date >= start && date < next) {
-      creditLines.push({
-        id: row.id,
-        date,
-        description: row.notes?.trim() || (amount > 0 ? "Store credit added" : "Store credit used"),
-        invoice_no: job?.invoice_no ?? null,
-        amount: dollars(amount),
-      });
-    }
-  }
-
-  const byInvoiceDate = (a: StatementInvoiceLine, b: StatementInvoiceLine) =>
-    a.job_date.localeCompare(b.job_date) || a.invoice_no.localeCompare(b.invoice_no);
 
   return {
     month,
-    start,
-    next,
-    end,
-    opening_balance: dollars(opening),
-    invoices_total: dollars(invoicesTotal),
-    credit_applied_total: dollars(creditApplied),
-    payments_total: dollars(paymentsTotal),
-    overpayment_to_credit: dollars(paymentsTotal - appliedInMonth),
-    closing_balance: dollars(closing),
-    balance_today: dollars(today),
-    invoices: invoices.sort(byInvoiceDate),
-    payments: payments.sort(
-      (a, b) => a.paid_on.localeCompare(b.paid_on) || a.invoice_no.localeCompare(b.invoice_no),
+    through,
+    as_of: today,
+    // Oldest first: the ones to chase lead the page.
+    invoices: invoices.sort(
+      (a, b) => a.job_date.localeCompare(b.job_date) || a.invoice_no.localeCompare(b.invoice_no),
     ),
-    earlier_owing: earlier.sort(byInvoiceDate),
-    store_credit: {
-      opening: dollars(creditOpening),
-      closing: dollars(creditClosing),
-      available_now: dollars(creditNow),
-      lines: creditLines.sort((a, b) => a.date.localeCompare(b.date)),
+    total_owing: dollars(total),
+    buckets: {
+      d0_30: dollars(buckets.d0_30),
+      d31_60: dollars(buckets.d31_60),
+      d61_90: dollars(buckets.d61_90),
+      d90_plus: dollars(buckets.d90_plus),
     },
+    later_owing: dollars(later),
   };
 }

@@ -25,6 +25,7 @@ import {
 import {
   OilPickerButton,
   oilLineRate,
+  oilLineRateOrNull,
   oilPartNumber,
   type OilContainer,
 } from "@/components/sales/oil-picker-button";
@@ -47,7 +48,7 @@ import {
 } from "@/lib/utils/package-pricing";
 import { oilLabel } from "@/lib/utils/oil-labels";
 import { packageLaborLabel } from "@/lib/utils/package-labor";
-import { buildDisplayRows, packageGroupKey } from "@/lib/utils/sales-display";
+import { buildDisplayRows, foldOilChange, packageGroupKey } from "@/lib/utils/sales-display";
 import { AUTO_FEE_SOURCE, type AutoFee } from "@/lib/utils/sales-auto-lines";
 import { transServiceMhswUnit } from "@/lib/utils/oil-sell-options";
 
@@ -316,6 +317,16 @@ export function packageLineItems(
   return rows;
 }
 
+/** An oil line sitting at $0 because no selling price is set for that oil — it
+ *  must not be saved that way (client 2026-12-02: it used to take the 15W40
+ *  base rate instead). */
+export function needsOilPrice(it: LineItem, oilTypes: OilType[], oilGroups: OilGroup[]): boolean {
+  if (!it.oil_type_id || !it.oil_container || it.package_group || it.auto_fee) return false;
+  if (it.is_customer_supplied || it.merged_unit_price != null || Number(it.unit_price) !== 0) return false;
+  const oil = oilTypes.find((o) => o.id === it.oil_type_id);
+  return Boolean(oil) && oilLineRateOrNull(oilTypes, oil!, it.oil_container, oilGroups) == null;
+}
+
 /** A standalone oil line: qty in litres (bulk, retail) or containers (gallon),
  *  at that option's rate — see oilLineRate for the rule. The option's part
  *  number (0170) leads the description, so the invoice prints it. */
@@ -389,6 +400,7 @@ function SalesLineItemsTable({
   onChange,
   oilTypes = NO_OIL_TYPES,
   oilGroups = NO_OIL_GROUPS,
+  oilChangeOilTypeId,
 }: {
   items: LineItem[];
   /** `waive` says staff just took over an automatic charge (edited or deleted
@@ -398,6 +410,8 @@ function SalesLineItemsTable({
   /** Oil grades — pickable as standalone oil line items. */
   oilTypes?: OilType[];
   oilGroups?: OilGroup[];
+  /** The job's oil-change oil — shown combined with its package and tier. */
+  oilChangeOilTypeId?: string | null;
 }) {
   const [pending, setPending] = useState<PendingAdd | null>(null);
   // Re-entry guard: a fast double-click on a dialog's confirm button could fire
@@ -698,6 +712,21 @@ function SalesLineItemsTable({
   const taxable = lineItemsTaxableSubTotal(items);
   const exempt = Math.round((total - taxable) * 100) / 100;
 
+  // What the invoice prints as one line: package + oil + tier. The lines stay
+  // separate here so each can be edited; this is their combined figure.
+  const combined = (() => {
+    const folded = foldOilChange(items, oilChangeOilTypeId);
+    const oil = folded.find((it) => it.folded_oil);
+    if (!oil) return null;
+    const key = packageGroupKey(oil);
+    const rows = folded.filter((it) => packageGroupKey(it) === key);
+    return {
+      label: oil.package_label ?? "Package",
+      total: Math.round(rows.reduce((s, it) => s + lineItemTotal(it), 0) * 100) / 100,
+      hasTier: rows.some((it) => it.auto_fee === "oil_tier_premium"),
+    };
+  })();
+
   // Collapse each package instance into one read-only line; standalone lines
   // stay individually editable.
   const displayRows = buildDisplayRows(
@@ -721,6 +750,12 @@ function SalesLineItemsTable({
           {it.auto_fee && (
             <p className="text-[10px] text-muted-foreground mt-1">
               Added automatically {AUTO_FEE_SOURCE[it.auto_fee]}. Edit or delete it to set it by hand.
+            </p>
+          )}
+          {needsOilPrice(it, oilTypes, oilGroups) && (
+            <p className="text-[11px] font-medium text-amber-600 mt-1">
+              No selling price is set for this oil. Type the price before saving (or set it in
+              Settings → Pricing → Oil types).
             </p>
           )}
           {it.is_extra_oil && (
@@ -944,6 +979,17 @@ function SalesLineItemsTable({
                 </td>
                 <td />
               </tr>
+              {combined && (
+                <tr>
+                  <td colSpan={5} className="py-1 pr-2 text-right text-xs font-medium">
+                    {combined.label} + oil{combined.hasTier ? " + tier" : ""} (one line on the invoice)
+                  </td>
+                  <td className="py-1 px-2 text-right tabular-nums text-sm font-semibold">
+                    {formatMoney(combined.total)}
+                  </td>
+                  <td />
+                </tr>
+              )}
               {exempt > 0 && (
                 <tr>
                   <td colSpan={5} className="py-1 pr-2 text-right text-[11px] text-muted-foreground">

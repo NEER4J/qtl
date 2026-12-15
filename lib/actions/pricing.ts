@@ -30,6 +30,7 @@ import {
   CreateEngineTypeInput,
   CreateOilGroupInput,
   CreateOilTypeInput,
+  OIL_BUY_MHSW_FIELDS,
   OIL_SELL_OPTION_FIELDS,
   CreatePartBrandInput,
   CreatePartCategoryInput,
@@ -2063,11 +2064,23 @@ async function writeOilType(
   row: Record<string, unknown>,
 ) {
   let { data, error } = await write(row);
-  if (
-    error &&
-    (error.code === "PGRST204" || error.code === "42703") &&
-    OIL_SELL_OPTION_FIELDS.some((k) => (error!.message ?? "").includes(k))
-  ) {
+  const missing = (cols: readonly string[]) =>
+    Boolean(error) &&
+    (error!.code === "PGRST204" || error!.code === "42703") &&
+    cols.some((k) => (error!.message ?? "").includes(k));
+  // Without 0171: save the rest, unless a buying MHSW was actually typed.
+  if (missing(OIL_BUY_MHSW_FIELDS)) {
+    if (OIL_BUY_MHSW_FIELDS.some((k) => Number(row[k]) > 0)) {
+      throw new Error(
+        "MHSW when buying needs migration 0171_oil_buy_mhsw.sql — apply it to the database, then try again.",
+      );
+    }
+    row = Object.fromEntries(
+      Object.entries(row).filter(([k]) => !(OIL_BUY_MHSW_FIELDS as readonly string[]).includes(k)),
+    );
+    ({ data, error } = await write(row));
+  }
+  if (missing(OIL_SELL_OPTION_FIELDS)) {
     // What the form sends untouched: no prices, bulk part # = the code (or
     // none), and the default MHSW. Anything else was typed and needs 0170.
     const untouched = OIL_SELL_OPTION_FIELDS.every((k) => {

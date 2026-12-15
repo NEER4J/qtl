@@ -18,7 +18,7 @@ import {
   StyleSheet,
 } from "@react-pdf/renderer";
 import type { SalesJobDetail } from "@/lib/actions/sales";
-import { OIL_TIER_GROUP, buildDisplayRows, foldOilTier } from "@/lib/utils/sales-display";
+import { OIL_TIER_GROUP, buildDisplayRows, foldOilChange, oilQtyText } from "@/lib/utils/sales-display";
 import { isMhswCategoryName } from "@/lib/utils/mhsw";
 
 const LOGO_PATH = path.join(process.cwd(), "public", "logo.png");
@@ -298,11 +298,11 @@ export function buildInvoiceDoc(job: SalesJobDetail, opts: InvoiceDocOptions = {
     (it) => it.is_taxable === true,
     (it) => it.package_label ?? "Package",
   );
-  // What prints: the same rows, with an oil and its tier premium folded into
-  // one line (foldOilTier). The totals below keep using `display`, so the
-  // premium still counts under Miscellaneous.
+  // What prints: package + oil + tier as ONE line, the oil shown under the
+  // package and no tier line anywhere (client 2026-11-24: customers argue
+  // about the tier line). The totals below keep using `display`.
   const shown = buildDisplayRows(
-    foldOilTier(job.items),
+    foldOilChange(job.items, job.oil_type_id),
     (it) => Number(it.line_total ?? 0),
     (it) => it.is_taxable === true,
     (it) => it.package_label ?? "Package",
@@ -311,41 +311,27 @@ export function buildInvoiceDoc(job: SalesJobDetail, opts: InvoiceDocOptions = {
     key: string;
     label: string;
     total: number;
-    items: (typeof job.items)[number][];
-    /** The oil folded into this line, printed as one more "Included" row. */
-    oilNote?: string;
+    /** The lines listed under it as "Included". */
+    items: ((typeof job.items)[number] & { folded_oil?: boolean })[];
+    /** Quantity of an oil printed without a package. */
+    oilQty?: string;
   };
-  const allPackageRows: PrintPackage[] = shown.flatMap((r) =>
-    r.type === "package"
-      ? [{ key: r.key, label: r.label, total: r.total, items: r.items }]
-      : [],
-  );
-  // Package + oil + tier print as ONE line, the oil grade shown under it and
-  // no tier line anywhere (client 2026-11-24: customers argue about the tier
-  // line). The oil-and-tier row goes into the engine's package — the first
-  // package with no oil of its own (a Trans & Diff package carries oils).
-  // With no such package the oil prints alone, still without the tier text.
-  // Paper only: the job screen keeps the tier visible for staff.
-  const oilTierRow = allPackageRows.find((r) => r.key.startsWith(OIL_TIER_GROUP)) ?? null;
-  const oilTierLine = oilTierRow?.items.find((m) => m.auto_fee == null) ?? null;
-  const oilTierText = oilTierLine
-    ? `${oilTierLine.description} × ${Number(oilTierLine.quantity)} ${
-        oilTierLine.oil_container === "gallon" ? "gal" : "L"
-      }`
-    : "";
-  const hostPackage = oilTierRow
-    ? allPackageRows.find(
-        (r) => r !== oilTierRow && !r.key.startsWith(OIL_TIER_GROUP) && r.items.every((m) => !m.oil_type_id),
-      ) ?? null
-    : null;
-  const packageRows: PrintPackage[] = allPackageRows.flatMap((r) => {
-    if (r === oilTierRow && hostPackage) return [];
-    if (r === hostPackage && oilTierRow) {
-      return [{ ...r, total: r.total + oilTierRow.total, oilNote: oilTierText }];
+  const packageRows: PrintPackage[] = shown.flatMap((r) => {
+    if (r.type !== "package") return [];
+    if (r.key.startsWith(OIL_TIER_GROUP)) {
+      // Oil and premium with no package: one line, no tier wording.
+      const oil = r.items.find((m) => m.auto_fee == null)!;
+      const qty = `${Number(oil.quantity)} ${oil.oil_container === "gallon" ? "gal" : "ltr"}`;
+      return [
+        { key: r.key, label: `${oil.description} × ${oilQtyText(oil)}`, total: r.total, items: [], oilQty: qty },
+      ];
     }
-    if (r === oilTierRow) return [{ ...r, label: oilTierText, items: [] }];
-    return [r];
+    return [{ key: r.key, label: r.label, total: r.total, items: r.items.filter((m) => !m.auto_fee) }];
   });
+  // The premium is inside a combined line, so it doesn't print or total again.
+  const tierFolded = shown.some(
+    (r) => r.type === "package" && r.items.some((m) => m.auto_fee === "oil_tier_premium"),
+  );
   const shownSingles = shown.flatMap((r) => (r.type === "single" ? [r.item] : []));
   const singles = display.flatMap((r) => (r.type === "single" ? [r.item] : []));
   const labour = singles.filter((it) => !it.part_id);
@@ -398,7 +384,7 @@ export function buildInvoiceDoc(job: SalesJobDetail, opts: InvoiceDocOptions = {
   const totalMisc = labour
     .filter(isAutoCharge)
     .filter((it) => !isAutoMhsw(it))
-    .filter((it) => !(oilTierRow && it.auto_fee === "oil_tier_premium"))
+    .filter((it) => !(tierFolded && it.auto_fee === "oil_tier_premium"))
     .reduce((s, it) => s + Number(it.line_total ?? 0), 0);
 
   return (
@@ -555,13 +541,9 @@ export function buildInvoiceDoc(job: SalesJobDetail, opts: InvoiceDocOptions = {
                     : 0),
                 0,
               );
-              const oilWithTier = r.key.startsWith(OIL_TIER_GROUP);
-              const oil = oilWithTier ? oilTierLine : null;
               rows.push({
                 id: r.key,
-                qty: oil
-                  ? `${Number(oil.quantity)} ${oil.oil_container === "gallon" ? "gal" : "ltr"}`
-                  : "1",
+                qty: r.oilQty ?? "1",
                 description:
                   saved > 0 ? `${r.label}  (merged — saved ${money(saved)})` : r.label,
                 unit: "",
@@ -575,22 +557,12 @@ export function buildInvoiceDoc(job: SalesJobDetail, opts: InvoiceDocOptions = {
                   qty: "",
                   description: merged
                     ? `${printedName(m)} — merged (already on the job)`
-                    : printedName(m),
+                    : m.folded_oil
+                      ? `${printedName(m)} × ${oilQtyText(m)}`
+                      : printedName(m),
                   unit: merged ? money(Number(m.merged_unit_price)) : "Included",
                   unitMuted: true,
                   unitStrike: merged,
-                  mhsw: "",
-                  amount: "",
-                  indent: true,
-                });
-              }
-              if (r.oilNote) {
-                rows.push({
-                  id: `${r.key}:oil`,
-                  qty: "",
-                  description: r.oilNote,
-                  unit: "Included",
-                  unitMuted: true,
                   mhsw: "",
                   amount: "",
                   indent: true,

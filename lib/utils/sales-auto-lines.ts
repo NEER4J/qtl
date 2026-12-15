@@ -222,8 +222,11 @@ export function splitExtraOil<T extends AutoLineItem>(
       it === extra ? { ...it, quantity: round2((Number(it.quantity) || 0) + moved) } : it,
     );
   }
+  // Above the automatic charges, which stay at the bottom of the job.
+  const at = kept.findIndex((it) => it.auto_fee);
+  const cut = at < 0 ? kept.length : at;
   return [
-    ...kept,
+    ...kept.slice(0, cut),
     makeLine({
       part_id: null,
       description: rule.description,
@@ -235,6 +238,7 @@ export function splitExtraOil<T extends AutoLineItem>(
       oil_container: "retail",
       is_extra_oil: true,
     } as Partial<T>),
+    ...kept.slice(cut),
   ];
 }
 
@@ -390,6 +394,28 @@ export function mhswOilCharge(
     flushes !== 0 ? `${flushes} coolant flush` : null,
   ].filter(Boolean);
   return { amount, description: `${MHSW_OIL_DESCRIPTION} (${bits.join(", ")})` };
+}
+
+/**
+ * The job's lines after an oil change swaps its own: `added` goes where the
+ * first line it replaces was, and the automatic charges (tier premium, grease
+ * fee, MHSW) stay at the bottom. So picking Gallon after the lines were added
+ * for Bulk keeps the same order (client 2026-12-03). `kept` is `before` without
+ * the replaced lines.
+ */
+export function swapInPlace<T extends { auto_fee?: AutoFee | null }>(
+  before: readonly T[],
+  kept: readonly T[],
+  added: readonly T[],
+): T[] {
+  const keptSet = new Set(kept);
+  const firstGone = before.findIndex((it) => !keptSet.has(it));
+  const others = kept.filter((it) => !it.auto_fee);
+  const at =
+    firstGone < 0
+      ? others.length
+      : before.slice(0, firstGone).filter((it) => keptSet.has(it) && !it.auto_fee).length;
+  return [...others.slice(0, at), ...added, ...others.slice(at), ...kept.filter((it) => it.auto_fee)];
 }
 
 /** What each automatic charge WOULD be right now, ignoring waivers. */

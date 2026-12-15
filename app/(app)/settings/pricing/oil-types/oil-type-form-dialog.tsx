@@ -47,6 +47,8 @@ type FormValues = {
   mhsw_bulk_per_litre: string;
   mhsw_gallon_per_jug: string;
   mhsw_retail_per_litre: string;
+  mhsw_buy_per_litre: string;
+  mhsw_buy_per_jug: string;
 };
 
 const blank: FormValues = {
@@ -69,6 +71,8 @@ const blank: FormValues = {
   mhsw_bulk_per_litre: "0.06",
   mhsw_gallon_per_jug: "0",
   mhsw_retail_per_litre: "0.06",
+  mhsw_buy_per_litre: "0",
+  mhsw_buy_per_jug: "0",
 };
 
 // One row per way the oil is sold (0170): its own part number, price and MHSW.
@@ -144,6 +148,8 @@ export function OilTypeFormDialog({
             mhsw_bulk_per_litre: str(oilType.mhsw_bulk_per_litre ?? 0),
             mhsw_gallon_per_jug: str(oilType.mhsw_gallon_per_jug ?? 0),
             mhsw_retail_per_litre: str(oilType.mhsw_retail_per_litre ?? 0),
+            mhsw_buy_per_litre: str(oilType.mhsw_buy_per_litre ?? 0),
+            mhsw_buy_per_jug: str(oilType.mhsw_buy_per_jug ?? 0),
           }
         : blank,
     );
@@ -176,6 +182,8 @@ export function OilTypeFormDialog({
         mhsw_bulk_per_litre: Number(values.mhsw_bulk_per_litre) || 0,
         mhsw_gallon_per_jug: Number(values.mhsw_gallon_per_jug) || 0,
         mhsw_retail_per_litre: Number(values.mhsw_retail_per_litre) || 0,
+        mhsw_buy_per_litre: Number(values.mhsw_buy_per_litre) || 0,
+        mhsw_buy_per_jug: Number(values.mhsw_buy_per_jug) || 0,
       };
       const res =
         mode === "create"
@@ -355,10 +363,32 @@ export function OilTypeFormDialog({
                       form={form}
                       fields={SELL_FIELDS[opt]}
                       partPlaceholder={autoOilPartNumber(watchedCode, opt) ?? "Part #"}
-                      pricePlaceholder={gp != null ? `Group $${Number(gp).toFixed(2)}` : "Group price"}
+                      pricePlaceholder={
+                        gp != null ? `Group $${Number(gp).toFixed(2)}` : group ? "Needs a price" : "Group price"
+                      }
                     />
                   );
                 })}
+              </div>
+            </div>
+
+            <div className="space-y-2 rounded-md border p-3">
+              <div>
+                <p className="text-sm font-medium">MHSW when buying</p>
+                <p className="text-xs text-muted-foreground">
+                  What the supplier charges. It fills the MHSW box on an expense line for this oil,
+                  where you can still change it. Example: $0.22 a litre is $1.10 on a 5 L jug.
+                </p>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <label className="space-y-1 text-xs text-muted-foreground">
+                  <span>Bulk</span>
+                  <UnitInput unit="L" {...form.register("mhsw_buy_per_litre")} />
+                </label>
+                <label className="space-y-1 text-xs text-muted-foreground">
+                  <span>Gallon</span>
+                  <UnitInput unit="jug" {...form.register("mhsw_buy_per_jug")} />
+                </label>
               </div>
             </div>
 

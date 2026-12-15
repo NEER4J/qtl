@@ -876,6 +876,9 @@ export interface OilType {
   mhsw_bulk_per_litre?: number;
   mhsw_gallon_per_jug?: number;
   mhsw_retail_per_litre?: number;
+  /** MHSW we pay when buying it (0171): fills the expense line's MHSW box. */
+  mhsw_buy_per_litre?: number;
+  mhsw_buy_per_jug?: number;
   active: boolean;
   created_at: string;
   updated_at: string;
