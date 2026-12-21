@@ -17,7 +17,7 @@ export interface StockConsumingLine {
   unit_price: number;
   /** Customer-supplied lines never draw on the shop's own stock. */
   is_customer_supplied?: boolean;
-  /** A standalone gallon oil line counts jugs; stock is litres (0149). */
+  /** A standalone gallon oil line counts JUGS and draws on the jug stock (0173). */
   oil_container?: "bulk" | "gallon" | "retail" | null;
   /** Package oil quantity is an item count, never scaled by jug size. */
   package_group?: string | null;
@@ -33,33 +33,29 @@ export interface StockShortfall {
   unit: string;
 }
 
-/** Litres per unit of an oil line — the jug size for a standalone gallon line,
- *  else 1. Same rule as the stock trigger (0149), fallback included. */
-function oilLitresPerUnit(line: StockConsumingLine, lpgById: Map<string, number>): number {
-  if (!line.oil_type_id || line.oil_container !== "gallon" || line.package_group) return 1;
-  const lpg = lpgById.get(line.oil_type_id) ?? 0;
-  return lpg > 0 ? lpg : 1;
+/** A standalone gallon line — counted in jugs against oil_location_jugs, the same
+ *  rule as the stock trigger (0173). Package oil is litres, as before. */
+function isJugLine(line: StockConsumingLine): boolean {
+  return Boolean(line.oil_type_id) && line.oil_container === "gallon" && !line.package_group;
 }
 
 /**
  * Net "how much MORE of this part/oil would this save consume" per catalogue
  * item. A return/credit line (unit_price < 0) gives stock back, so it's
- * netted as negative consumption rather than ignored. Oil is counted in litres.
+ * netted as negative consumption rather than ignored. Oil is counted in litres,
+ * gallon oil in jugs (key "jug:").
  */
-function netConsumptionByKey(
-  lines: StockConsumingLine[],
-  lpgById: Map<string, number>,
-): Map<string, number> {
+function netConsumptionByKey(lines: StockConsumingLine[]): Map<string, number> {
   const map = new Map<string, number>();
   for (const line of lines) {
     if (line.is_customer_supplied) continue;
     const key = line.part_id
       ? `part:${line.part_id}`
       : line.oil_type_id
-        ? `oil:${line.oil_type_id}`
+        ? `${isJugLine(line) ? "jug" : "oil"}:${line.oil_type_id}`
         : null;
     if (!key) continue;
-    const qty = (Number(line.quantity) || 0) * (line.part_id ? 1 : oilLitresPerUnit(line, lpgById));
+    const qty = Number(line.quantity) || 0;
     const signed = Number(line.unit_price) < 0 ? -qty : qty;
     map.set(key, (map.get(key) ?? 0) + signed);
   }
@@ -79,26 +75,8 @@ export async function findStockShortfalls(
   newLines: StockConsumingLine[],
   oldLines: StockConsumingLine[] = [],
 ): Promise<StockShortfall[]> {
-  // Jug sizes, only for oils that appear on a standalone gallon line.
-  const gallonOilIds = [
-    ...new Set(
-      [...newLines, ...oldLines]
-        .filter((l) => l.oil_type_id && l.oil_container === "gallon" && !l.package_group)
-        .map((l) => l.oil_type_id as string),
-    ),
-  ];
-  const lpgById = new Map<string, number>();
-  if (gallonOilIds.length > 0) {
-    const { data, error } = await supabase
-      .from("oil_types")
-      .select("id, litres_per_gallon")
-      .in("id", gallonOilIds);
-    if (error) throw error;
-    for (const o of data ?? []) lpgById.set(o.id as string, Number(o.litres_per_gallon));
-  }
-
-  const newMap = netConsumptionByKey(newLines, lpgById);
-  const oldMap = netConsumptionByKey(oldLines, lpgById);
+  const newMap = netConsumptionByKey(newLines);
+  const oldMap = netConsumptionByKey(oldLines);
 
   const netNeeded = new Map<string, number>();
   for (const [key, qty] of newMap) {
@@ -112,6 +90,9 @@ export async function findStockShortfalls(
     .map((k) => k.slice(5));
   const oilIds = [...netNeeded.keys()]
     .filter((k) => k.startsWith("oil:"))
+    .map((k) => k.slice(4));
+  const jugIds = [...netNeeded.keys()]
+    .filter((k) => k.startsWith("jug:"))
     .map((k) => k.slice(4));
 
   const [
@@ -140,10 +121,27 @@ export async function findStockShortfalls(
           .eq("location_id", locationId)
           .in("oil_type_id", oilIds)
       : Promise.resolve({ data: [], error: null }),
-    oilIds.length
-      ? supabase.from("oil_types").select("id, code, name").in("id", oilIds)
+    oilIds.length + jugIds.length
+      ? supabase.from("oil_types").select("id, code, name").in("id", [...oilIds, ...jugIds])
       : Promise.resolve({ data: [], error: null }),
   ]);
+
+  // Jugs are only checked where they are being counted (a row exists) — an oil
+  // nobody has counted yet never blocks a sale (0173). Before the migration
+  // there is no table at all, so nothing is checked.
+  const jugStockMap = new Map<string, number>();
+  if (jugIds.length) {
+    const { data: jugStock, error: jugStockErr } = await supabase
+      .from("oil_location_jugs")
+      .select("oil_type_id, qty")
+      .eq("location_id", locationId)
+      .in("oil_type_id", jugIds);
+    const missingTable =
+      (jugStockErr as { code?: string } | null)?.code === "PGRST205" ||
+      (jugStockErr as { code?: string } | null)?.code === "42P01";
+    if (jugStockErr && !missingTable) throw jugStockErr;
+    for (const r of jugStock ?? []) jugStockMap.set(r.oil_type_id as string, Number(r.qty));
+  }
   if (partStockErr) throw partStockErr;
   if (partNamesErr) throw partNamesErr;
   if (oilStockErr) throw oilStockErr;
@@ -175,17 +173,24 @@ export async function findStockShortfalls(
   const shortfalls: StockShortfall[] = [];
   for (const [key, required] of netNeeded) {
     const isPart = key.startsWith("part:");
+    const isJug = key.startsWith("jug:");
     const id = key.slice(isPart ? 5 : 4);
     if (isPart && nonStockPartIds.has(id)) continue;
-    const available = isPart ? (partStockMap.get(id) ?? 0) : (oilStockMap.get(id) ?? 0);
+    if (isJug && !jugStockMap.has(id)) continue; // jugs not counted yet
+    const available = isPart
+      ? (partStockMap.get(id) ?? 0)
+      : isJug
+        ? (jugStockMap.get(id) ?? 0)
+        : (oilStockMap.get(id) ?? 0);
     if (required > available + 0.0001) {
+      const base = (isPart ? partLabelMap.get(id) : oilLabelMap.get(id)) ?? "Unknown item";
       shortfalls.push({
         kind: isPart ? "part" : "oil",
         id,
-        label: (isPart ? partLabelMap.get(id) : oilLabelMap.get(id)) ?? "Unknown item",
+        label: isJug ? `${base} (gallon)` : base,
         required,
         available,
-        unit: isPart ? "" : "L",
+        unit: isPart ? "" : isJug ? " gal" : "L",
       });
     }
   }

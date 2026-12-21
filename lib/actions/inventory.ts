@@ -223,11 +223,16 @@ export interface InventoryOilRow {
   total: number;
   /** location_id -> that shop's min / max in litres. Only locations with one set. */
   limitsByLocation: Record<string, StockLimit>;
+  /** location_id -> gallon JUGS on hand (0173), kept apart from the litres above. */
+  jugsByLocation: Record<string, number>;
+  jugTotal: number;
 }
 
 export interface OilInventoryData {
   locations: InventoryLocation[];
   oils: InventoryOilRow[];
+  /** False until migration 0173 creates the gallon (jug) stock table. */
+  jugs_supported: boolean;
   /** False until migration 0151 creates the per-location threshold tables. */
   limits_supported: boolean;
 }
@@ -247,6 +252,7 @@ export async function listOilInventory(): Promise<OilInventoryData> {
     { data: oils, error: oilErr },
     { data: stock, error: stockErr },
     { data: limits, error: limitErr },
+    { data: jugs, error: jugErr },
   ] = await Promise.all([
     supabase.from("locations").select("id, name").eq("active", true).order("name"),
     supabase
@@ -258,10 +264,13 @@ export async function listOilInventory(): Promise<OilInventoryData> {
     supabase
       .from("oil_location_limits")
       .select("oil_type_id, location_id, min_litres, max_litres"),
+    supabase.from("oil_location_jugs").select("oil_type_id, location_id, qty"),
   ]);
   if (locErr) throw locErr;
   if (oilErr) throw oilErr;
   if (stockErr) throw stockErr;
+  // Before 0173 there is no jug table: the Oil gallons tab says so.
+  if (jugErr && !isMissingRelation(jugErr)) throw jugErr;
   // Same deploy-window fallback as listInventory: no table, no thresholds.
   if (limitErr && !isMissingRelation(limitErr)) throw limitErr;
 
@@ -280,6 +289,11 @@ export async function listOilInventory(): Promise<OilInventoryData> {
     stockMap.set(`${s.oil_type_id}|${s.location_id}`, Number(s.qty));
   }
 
+  const jugMap = new Map<string, number>();
+  for (const j of jugs ?? []) {
+    jugMap.set(`${j.oil_type_id}|${j.location_id}`, Number(j.qty));
+  }
+
   const locations: InventoryLocation[] = (locs ?? []).map((l) => ({
     id: l.id as string,
     name: l.name as string,
@@ -287,11 +301,16 @@ export async function listOilInventory(): Promise<OilInventoryData> {
 
   const oilRows: InventoryOilRow[] = ((oils ?? []) as OilRow[]).map((o) => {
     const qtyByLocation: Record<string, number> = {};
+    const jugsByLocation: Record<string, number> = {};
     let total = 0;
+    let jugTotal = 0;
     for (const loc of locations) {
       const q = stockMap.get(`${o.id}|${loc.id}`) ?? 0;
       qtyByLocation[loc.id] = q;
       total += q;
+      const jq = jugMap.get(`${o.id}|${loc.id}`) ?? 0;
+      jugsByLocation[loc.id] = jq;
+      jugTotal += jq;
     }
     return {
       id: o.id as string,
@@ -301,10 +320,12 @@ export async function listOilInventory(): Promise<OilInventoryData> {
       qtyByLocation,
       total,
       limitsByLocation: limitsByOil.get(o.id) ?? {},
+      jugsByLocation,
+      jugTotal,
     };
   });
 
-  return { locations, oils: oilRows, limits_supported: !limitErr };
+  return { locations, oils: oilRows, limits_supported: !limitErr, jugs_supported: !jugErr };
 }
 
 const SetOilStockInput = z.object({
@@ -386,6 +407,40 @@ export const setOilLocationLimits = wrapAction({
     }
     revalidatePath("/inventory");
     return { ok: true };
+  },
+});
+
+const SetOilJugsInput = z.object({
+  oil_type_id: uuidSchema,
+  location_id: uuidSchema,
+  // Whole jugs: an opened jug is no longer a jug on the shelf.
+  qty: z.coerce.number().int().min(0).max(1_000_000),
+});
+
+// Starting count / recount of gallon jugs (0173), kept apart from bulk litres.
+export const setOilLocationJugs = wrapAction({
+  schema: SetOilJugsInput,
+  page: "inventory",
+  roles: ["owner", "co_owner", "manager"],
+  handler: async (input, profile): Promise<{ qty: number }> => {
+    const supabase = await createClient();
+    const { error } = await supabase.from("oil_location_jugs").upsert(
+      {
+        oil_type_id: input.oil_type_id,
+        location_id: input.location_id,
+        qty: input.qty,
+        updated_by: profile.id,
+      },
+      { onConflict: "oil_type_id,location_id" },
+    );
+    if (error) {
+      if (isMissingRelation(error)) {
+        throw new Error("Gallon stock needs migration 0173_oil_gallon_stock.sql — apply it to the database, then try again.");
+      }
+      throw error;
+    }
+    revalidatePath("/inventory");
+    return { qty: input.qty };
   },
 });
 

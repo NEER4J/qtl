@@ -13,6 +13,7 @@ import { isLowAnywhere } from "@/lib/utils/stock-limits";
 
 import { InventoryTable } from "./inventory-table";
 import { OilInventoryTable } from "./oil-inventory-table";
+import { OilJugsTable } from "./oil-jugs-table";
 import { todayISO } from "@/lib/utils/tz";
 
 export const dynamic = "force-dynamic";
@@ -98,6 +99,12 @@ export default async function InventoryPage() {
           <li>Type a count and click away (or press Enter) to save that cell.</li>
           <li>Oil stock is tracked in <strong>litres</strong> (fractional allowed).</li>
           <li>
+            <strong>Oil gallons</strong> are counted in whole <strong>jugs</strong>, apart from the
+            litres: buying gallons adds jugs and a gallon sale takes them off. An oil starts
+            counting once you enter its starting count (or record a gallon purchase); until then
+            it never blocks a sale.
+          </li>
+          <li>
             <strong>Min</strong> and <strong>Max</strong> are set <strong>per location</strong>,
             beside that location&apos;s count, by the Owner or Admin. A count below its own
             shop&apos;s Min is flagged <strong>Low</strong>, above its Max <strong>Over</strong> —
@@ -142,12 +149,16 @@ export default async function InventoryPage() {
           <TabsTrigger value="oils">
             Oils ({oilData.oils.length}){lowOils > 0 ? ` · ${lowOils} low` : ""}
           </TabsTrigger>
+          <TabsTrigger value="gallons">Oil gallons</TabsTrigger>
         </TabsList>
         <TabsContent value="parts" className="mt-4">
           <InventoryTable data={data} canEdit={canEdit} canEditLimits={canEditLimits} />
         </TabsContent>
         <TabsContent value="oils" className="mt-4">
           <OilInventoryTable data={oilData} canEdit={canEdit} canEditLimits={canEditLimits} />
+        </TabsContent>
+        <TabsContent value="gallons" className="mt-4">
+          <OilJugsTable data={oilData} canEdit={canEdit} />
         </TabsContent>
       </Tabs>
     </div>
