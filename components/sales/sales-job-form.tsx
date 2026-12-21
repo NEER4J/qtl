@@ -37,6 +37,7 @@ import {
   type CustomerSaleContext,
 } from "@/lib/actions/customers";
 import { oilLabel } from "@/lib/utils/oil-labels";
+import { jugsFor } from "@/lib/utils/oil-rate";
 import { createVehicle, getCustomerVehicles, searchVehicles } from "@/lib/actions/vehicles";
 import { VehicleFormDialog } from "@/components/customers/vehicle-form-dialog";
 import { isVehicleFreeGreaseEligible, vehicleFreeGreaseUntil } from "@/lib/utils/free-grease";
@@ -813,7 +814,7 @@ export function SalesJobForm({
       const capacity = Number(option?.oil_capacity_litres ?? engine.oil_capacity_litres) || 0;
       const litres = capacity + carried;
       const jug = Number(oil.litres_per_gallon);
-      const qty = container === "gallon" ? (jug > 0 ? Math.ceil(litres / jug) : litres) : litres;
+      const qty = container === "gallon" ? jugsFor(litres, jug) : litres;
       if (qty > 0 && !hasOil) added.push(oilLineItem(oilTypes, oilGroups, oil, container, qty));
       ocAutoKeysRef.current = new Set(added.map((it) => it.key));
       ocAppliedRef.current = pickKey;

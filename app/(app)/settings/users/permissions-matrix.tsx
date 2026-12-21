@@ -16,10 +16,12 @@ import {
 import { cn } from "@/lib/utils";
 import {
   ACTION_REGISTRY,
+  ADD_PAGES,
   PAGE_GROUPS,
   PAGE_REGISTRY,
   UPDATE_ROLES,
   actionsForPage,
+  addActionKey,
   columnsForPage,
   defaultAllowedActionsForRole,
   defaultAllowedPagesForRole,
@@ -50,7 +52,7 @@ const PAGES_WITH_COLUMNS = new Set(
 );
 // Extra actions (exports …) get the detail panel; a page's Update right sits on
 // its own row instead.
-const PAGES_WITH_ACTIONS = new Set(ACTION_REGISTRY.filter((a) => !a.isUpdate).map((a) => a.pageKey));
+const PAGES_WITH_ACTIONS = new Set(ACTION_REGISTRY.filter((a) => !a.isUpdate && !a.isAdd).map((a) => a.pageKey));
 /** Pages the right-hand panel has something to show for. */
 const PAGES_WITH_DETAIL = new Set([...PAGES_WITH_COLUMNS, ...PAGES_WITH_ACTIONS]);
 
@@ -259,7 +261,7 @@ export function PermissionsMatrix({
   // registry — "x/24 pages".
   const totalPages = grantableKeys.length;
   const hiddenColumnTotal = Object.values(hidden).reduce((acc, s) => acc + s.size, 0);
-  const revokedActionTotal = ACTION_REGISTRY.filter((a) => !a.isUpdate && !actions.has(a.key)).length;
+  const revokedActionTotal = ACTION_REGISTRY.filter((a) => !a.isUpdate && !a.isAdd && !actions.has(a.key)).length;
   // Pages this user can open and their role could change, set to view only.
   const viewOnlyTotal = PAGE_REGISTRY.filter(
     (p) =>
@@ -454,6 +456,27 @@ export function PermissionsMatrix({
                                 <Ban className="size-3" />
                                 {offActions}
                               </span>
+                            )}
+                            {ADD_PAGES.includes(p.key) && (
+                              <AddToggle
+                                // Update includes Add, so it shows ticked (and locked) then.
+                                checked={isOn && (actions.has(addActionKey(p.key)) || actions.has(updateActionKey(p.key)))}
+                                disabled={
+                                  !isOn || !roleCanUpdatePage(role, p.key) || actions.has(updateActionKey(p.key))
+                                }
+                                title={
+                                  !roleCanUpdatePage(role, p.key)
+                                    ? "This role can't change anything on this page."
+                                    : !isOn
+                                      ? "Turn the page on first."
+                                      : actions.has(updateActionKey(p.key))
+                                        ? "Update already includes Add."
+                                        : actions.has(addActionKey(p.key))
+                                          ? "Can add new records but not change existing ones. Untick for view only."
+                                          : "View only. Tick Add to let them add new records, or Update to add, change and delete."
+                                }
+                                onToggle={() => toggleAction(addActionKey(p.key))}
+                              />
                             )}
                             {UPDATE_ROLES[p.key] && (
                               <UpdateToggle
@@ -671,6 +694,36 @@ function ColumnDetail({
         </>
       )}
     </div>
+  );
+}
+
+/** The Add switch on a page row: new records only (Parts: view / view + add / view + add + edit). */
+function AddToggle({
+  checked,
+  disabled,
+  title,
+  onToggle,
+}: {
+  checked: boolean;
+  disabled: boolean;
+  title: string;
+  onToggle: () => void;
+}) {
+  return (
+    <span
+      title={title}
+      onClick={(e) => e.stopPropagation()}
+      className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground"
+    >
+      Add
+      <Checkbox
+        checked={checked}
+        disabled={disabled}
+        onCheckedChange={onToggle}
+        aria-label="Add"
+        className="size-4 data-[state=checked]:bg-sky-600 data-[state=checked]:border-sky-600"
+      />
+    </span>
   );
 }
 

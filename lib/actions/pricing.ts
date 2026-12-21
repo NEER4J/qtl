@@ -92,6 +92,7 @@ import {
   revalidateReference,
 } from "@/lib/cache/reference";
 import { applyPartsSearch, orFilterValue } from "@/lib/utils/parts-search";
+import { jugsFor } from "@/lib/utils/oil-rate";
 import { costBucketFor } from "@/lib/utils/cost-bucket";
 import {
   engineRowKey,
@@ -983,7 +984,15 @@ function priceOilRows(d: OilPricingData, oilType: OilType, container: "bulk" | "
     // selling price carries (the dearest grade's, in highest-cost mode).
     const ownTier = tierFor(oilType.id, cap);
     const tier = groupPriced ? tierFor(tierOilId, cap) : ownTier;
-    const oilCost = Number.isFinite(ownPerLitre) ? ownPerLitre * cap : 0;
+    // Gallon oil is costed by WHOLE jugs (round up), not litres × per-litre cost
+    // — an opened jug can't be sold on (client 2026-12-16, sheet "Litre VS
+    // Gallon Price"). Matches the sales form, which adds ceil(litres / jug).
+    const jugs = container === "gallon" && lpg > 0 ? jugsFor(cap, lpg) : null;
+    const oilCost = Number.isFinite(ownPerLitre)
+      ? jugs != null
+        ? jugs * Number(oilType.gallon_cost_per_litre)
+        : ownPerLitre * cap
+      : 0;
     // Cost = filter + oil + fuel + grease: what the job actually consumes,
     // mirroring the Excel tabs where the combined "Fuel / Grease" column sits
     // inside cost. Labour and the volume tier premium are CHARGES — nothing is
@@ -1007,8 +1016,15 @@ function priceOilRows(d: OilPricingData, oilType: OilType, container: "bulk" | "
       Number.isFinite(sellBasis) && sellBasis > 0 ? Math.round(sellBasis * 100) / 100 : null;
     // The group's price: the same job with the oil at the group's rate — in
     // highest-cost mode, the dearest grade's Computed price.
+    // Gallon: whole jugs at the group's price per jug (what a sale charges).
+    const groupOil =
+      groupPerLitre == null
+        ? NaN
+        : jugs != null
+          ? jugs * (Math.round(groupPerLitre * lpg * 100) / 100)
+          : groupPerLitre * cap;
     const groupBasis = groupPerLitre != null
-      ? filterCost + groupPerLitre * cap + fuelCost + greaseCost + tier + serviceCost
+      ? filterCost + groupOil + fuelCost + greaseCost + tier + serviceCost
       : NaN;
     const groupSelling =
       Number.isFinite(groupBasis) && groupBasis > 0 ? Math.round(groupBasis * 100) / 100 : null;
@@ -2461,7 +2477,9 @@ export async function checkPartNumberExists(input: {
 export const createPart = wrapAction({
   schema: CreatePartInput,
   page: "settings_pricing_parts",
-  // Who: the page's Update right (Admin, or a parts manager given it).
+  // Adding a part also works with the Add-only right (client 2026-12-17:
+  // view only / view + add / view + add + edit).
+  add: "settings_pricing_parts",
   handler: async (input): Promise<Part> => {
     const supabase = await createClient();
     const { data, error } = await supabase

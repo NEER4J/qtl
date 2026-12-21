@@ -1,5 +1,6 @@
 import { PageHelp } from "@/components/help/page-help";
 import { requirePage } from "@/lib/auth/require";
+import { canAddOnPage, canUpdatePage } from "@/lib/permissions/check";
 import {
   listAllParts,
   listAllServiceCosts,
@@ -17,7 +18,10 @@ export default async function PartsAdminPage({
 }: {
   searchParams: Promise<Record<string, string>>;
 }) {
-  await requirePage("settings_pricing_parts");
+  const profile = await requirePage("settings_pricing_parts");
+  // Three levels (client 2026-12-17): view only, view + add, view + add + edit.
+  const canEdit = canUpdatePage(profile, "settings_pricing_parts");
+  const canAdd = canAddOnPage(profile, "settings_pricing_parts");
   const sp = await searchParams;
   // Only Active / Inactive tabs (no "All"); default to Active.
   const status: "active" | "inactive" = sp.status === "inactive" ? "inactive" : "active";
@@ -73,6 +77,8 @@ export default async function PartsAdminPage({
         globalCounterPremium={settings.counter_premium}
         globalCustomerSuppliesLabour={settings.customer_supplies_labour}
         initialFilters={{ status }}
+        canAdd={canAdd}
+        canEdit={canEdit}
       />
     </div>
   );

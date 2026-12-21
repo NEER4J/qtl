@@ -12,7 +12,7 @@ import { getAuthClaims, getCurrentProfile } from "@/lib/auth/get-profile";
 import { SearchDialog } from "@/components/sidebar/search-dialog";
 import { ViewOnlyBanner } from "@/components/view-only-banner";
 import {
-  canUpdatePage,
+  canAddOnPage,
   effectiveAllowedPageKeys,
   isAdminProfile,
   isPageAllowed,
@@ -59,7 +59,8 @@ export default async function Layout({ children }: Readonly<{ children: ReactNod
   // Pages where the role could change things but an admin switched this
   // person's Update off — the banner picks the current one from the URL.
   const viewOnlyPages = PAGE_REGISTRY.filter(
-    (p) => roleCanUpdatePage(profile.role, p.key) && !canUpdatePage(profile, p.key),
+    // A person who may add (Parts: view + add) isn't view only.
+    (p) => roleCanUpdatePage(profile.role, p.key) && !canAddOnPage(profile, p.key),
   ).map((p) => p.key);
 
   const cookieStore = await cookies();

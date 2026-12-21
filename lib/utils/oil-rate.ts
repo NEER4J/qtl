@@ -18,6 +18,18 @@
 
 import type { OilGroup, OilSellOption, OilType } from "@/lib/db/types";
 
+/**
+ * Whole jugs needed for `litres` of oil sold by the gallon (client 2026-12-16:
+ * "we open the jug and the rest is useless to us", so a gallon oil is charged
+ * and costed by whole jugs — round up — not litres × the per-litre rate). The
+ * small tolerance stops 37.8 L / 3.78 L = 10.000000000000002 becoming 11.
+ * With no jug size, falls back to the litres as before.
+ */
+export function jugsFor(litres: number, jug: number): number {
+  if (!(jug > 0)) return litres;
+  return Math.max(0, Math.ceil(litres / jug - 1e-9));
+}
+
 const price = (v: number | string | null | undefined): number | null =>
   v != null && Number.isFinite(Number(v)) ? Number(v) : null;
 

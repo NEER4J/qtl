@@ -32,6 +32,7 @@ import { LockPackageDialog } from "./lock-package-dialog";
 import { MergePricesDialog } from "./merge-prices-dialog";
 import { PartPackageFormDialog } from "./part-package-form-dialog";
 import { packageLaborLabel } from "@/lib/utils/package-labor";
+import { jugsFor } from "@/lib/utils/oil-rate";
 
 // Item #20 — packages grid showing rolled-up cost / list / profit / margin.
 //
@@ -53,12 +54,13 @@ function lineCost(it: PartPackageItemRow): number {
   if (it.transmission_service) return 0;
   if (it.oil_type) {
     const lpg = Number(it.oil_type.litres_per_gallon) || 4.546;
-    const ratePerLitre =
-      it.oil_container === "gallon"
-        ? Number(it.oil_type.gallon_cost_per_litre) / lpg
-        : Number(it.oil_type.bulk_cost_per_litre);
     const litres = Number(it.litres ?? 0);
-    return ratePerLitre * litres * qty;
+    // Gallon oil is costed by whole jugs (client 2026-12-16).
+    const oneCost =
+      it.oil_container === "gallon"
+        ? jugsFor(litres, lpg) * Number(it.oil_type.gallon_cost_per_litre)
+        : Number(it.oil_type.bulk_cost_per_litre) * litres;
+    return oneCost * qty;
   }
   return 0;
 }

@@ -312,6 +312,9 @@ export interface ActionDef {
   defaultRoles: UserRole[];
   /** The page's Update right (UPDATE_ROLES) rather than an extra action. */
   isUpdate?: boolean;
+  /** The page's Add-only right (ADD_PAGES): add new records without being able
+   *  to change or delete existing ones. Update includes it. */
+  isAdd?: boolean;
 }
 
 // ----------------------------------------------------------------------------
@@ -367,6 +370,19 @@ export function updateActionKey(pageKey: string): string {
   return `${pageKey}.update`;
 }
 
+// ----------------------------------------------------------------------------
+// Add rights — the step between View and Update (client 2026-12-17)
+// ----------------------------------------------------------------------------
+// For the Parts catalogue the Admin wants three levels: view only, view + add,
+// view + add + edit. Update is the top one (add, change, delete) and includes
+// Add; the Add right alone lets someone create new records and nothing else.
+// Off by default for every role — the Admin hands it out per user.
+export const ADD_PAGES: readonly string[] = ["settings_pricing_parts"];
+
+export function addActionKey(pageKey: string): string {
+  return `${pageKey}.add`;
+}
+
 export const ACTION_REGISTRY: ActionDef[] = [
   {
     key: "customers.export",
@@ -392,6 +408,16 @@ export const ACTION_REGISTRY: ActionDef[] = [
     hint: "Download on-hand part and oil stock for every location as a spreadsheet.",
     defaultRoles: ["owner", "co_owner", "manager", "supervisor", "accountant", "technician"],
   },
+  ...ADD_PAGES.map(
+    (pageKey): ActionDef => ({
+      key: addActionKey(pageKey),
+      label: "Add",
+      pageKey,
+      hint: "Add new records only. Changing or deleting existing ones needs Update.",
+      defaultRoles: [],
+      isAdd: true,
+    }),
+  ),
   ...Object.entries(UPDATE_ROLES).map(
     ([pageKey, roles]): ActionDef => ({
       key: updateActionKey(pageKey),
@@ -408,9 +434,9 @@ const ACTION_BY_KEY = new Map(ACTION_REGISTRY.map((a) => [a.key, a]));
 export function actionByKey(key: string): ActionDef | null {
   return ACTION_BY_KEY.get(key) ?? null;
 }
-/** A page's extra actions (exports …) — its Update right is not among them. */
+/** A page's extra actions (exports …) — its Update and Add rights are not among them. */
 export function actionsForPage(pageKey: string): ActionDef[] {
-  return ACTION_REGISTRY.filter((a) => a.pageKey === pageKey && !a.isUpdate);
+  return ACTION_REGISTRY.filter((a) => a.pageKey === pageKey && !a.isUpdate && !a.isAdd);
 }
 
 /** True when this role's actions can change anything on the page at all. */

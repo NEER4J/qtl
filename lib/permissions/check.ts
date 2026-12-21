@@ -1,10 +1,12 @@
 import type { Profile, UserRole } from "@/lib/db/types";
 import {
   ACTION_REGISTRY,
+  ADD_PAGES,
   PAGE_FAMILIES,
   PAGE_REGISTRY,
   UPDATE_ROLES,
   actionByKey,
+  addActionKey,
   defaultAllowedActionsForRole,
   defaultAllowedPagesForRole,
   pageKeyForPath,
@@ -193,6 +195,18 @@ export function canUpdatePage(profile: ProfileSubset, pageKey: string): boolean 
   if (!UPDATE_ROLES[pageKey]) return isPageAllowed(profile, pageKey);
   if (!roleCanUpdatePage(profile.role, pageKey)) return false;
   return isActionAllowed(profile, updateActionKey(pageKey));
+}
+
+/**
+ * Can this person ADD records on the page? Everyone who can Update (Update
+ * includes Add), plus anyone given the page's Add-only right (ADD_PAGES).
+ * Restrict-only like Update: a role that can't write there never can.
+ */
+export function canAddOnPage(profile: ProfileSubset, pageKey: string): boolean {
+  if (canUpdatePage(profile, pageKey)) return true;
+  if (!profile || !ADD_PAGES.includes(pageKey)) return false;
+  if (!roleCanUpdatePage(profile.role, pageKey)) return false;
+  return isActionAllowed(profile, addActionKey(pageKey));
 }
 
 /**

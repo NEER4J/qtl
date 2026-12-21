@@ -63,6 +63,8 @@ export function PartsTable({
   globalCounterPremium,
   globalCustomerSuppliesLabour,
   initialFilters,
+  canAdd = true,
+  canEdit = true,
 }: {
   parts: AdminPartRow[];
   serviceCosts: ServiceCost[];
@@ -76,6 +78,10 @@ export function PartsTable({
   initialFilters: {
     status: "active" | "inactive";
   };
+  /** Add new parts (Add or Update right). */
+  canAdd?: boolean;
+  /** Change and deactivate existing parts (Update right). */
+  canEdit?: boolean;
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -216,11 +222,13 @@ export function PartsTable({
             Clear
           </Button>
         )}
-        <div className="ml-auto">
-          <Button type="button" onClick={() => setCreating(true)}>
-            <Plus className="size-4" /> New part
-          </Button>
-        </div>
+        {canAdd && (
+          <div className="ml-auto">
+            <Button type="button" onClick={() => setCreating(true)}>
+              <Plus className="size-4" /> New part
+            </Button>
+          </div>
+        )}
       </div>
 
       <div className="flex items-center gap-1 print:hidden">
@@ -280,7 +288,7 @@ export function PartsTable({
             {visibleParts.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={13} className="text-center text-muted-foreground py-8">
-                  {filtersActive ? "No parts match your filter." : "No parts yet. Click New part to add one."}
+                  {filtersActive ? "No parts match your filter." : (canAdd ? "No parts yet. Click New part to add one." : "No parts yet.")}
                 </TableCell>
               </TableRow>
             ) : (
@@ -332,19 +340,21 @@ export function PartsTable({
                     <Badge variant={p.active ? "default" : "secondary"}>{p.active ? "Active" : "Inactive"}</Badge>
                   </TableCell>
                   <TableCell className="text-right print:hidden">
-                    <div className="flex justify-end gap-1">
-                      <Button variant="ghost" size="icon" onClick={() => setEditing(p)}>
-                        <Pencil className="size-4" />
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={pendingId === p.id}
-                        onClick={() => handleToggle(p)}
-                      >
-                        {p.active ? "Deactivate" : "Activate"}
-                      </Button>
-                    </div>
+                    {canEdit && (
+                      <div className="flex justify-end gap-1">
+                        <Button variant="ghost" size="icon" onClick={() => setEditing(p)}>
+                          <Pencil className="size-4" />
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={pendingId === p.id}
+                          onClick={() => handleToggle(p)}
+                        >
+                          {p.active ? "Deactivate" : "Activate"}
+                        </Button>
+                      </div>
+                    )}
                   </TableCell>
                 </TableRow>
               ))

@@ -5,7 +5,7 @@ import type { PostgrestError } from "@supabase/supabase-js";
 
 import { AuthorizationError, requireProfile, requireRole } from "@/lib/auth/require";
 import type { Profile, UserRole } from "@/lib/db/types";
-import { canUpdatePage } from "@/lib/permissions/check";
+import { canAddOnPage, canUpdatePage } from "@/lib/permissions/check";
 import { pageByKey } from "@/lib/permissions/registry";
 
 /**
@@ -46,6 +46,12 @@ export interface WrapActionOptions<
    * sales form. Leave out for reads.
    */
   page?: string | readonly string[];
+  /**
+   * For a write that only ADDS records: a page whose Add-only right
+   * (lib/permissions/registry ADD_PAGES) also lets the caller through, in
+   * addition to Update on `page`.
+   */
+  add?: string;
   handler: (input: z.infer<S>, profile: Profile) => Promise<Output>;
 }
 
@@ -74,6 +80,7 @@ export function wrapAction<
   schema,
   roles,
   page,
+  add,
   handler,
 }: WrapActionOptions<S, Output>) {
   return async (rawInput: unknown): Promise<ActionResult<Output>> => {
@@ -91,11 +98,14 @@ export function wrapAction<
 
     if (page) {
       const pages = typeof page === "string" ? [page] : page;
-      if (!pages.some((p) => canUpdatePage(profile, p))) {
+      const mayAdd = add != null && canAddOnPage(profile, add);
+      if (!mayAdd && !pages.some((p) => canUpdatePage(profile, p))) {
         const label = pageByKey(pages[0]!)?.label ?? "this page";
         return {
           ok: false,
-          error: `You have view-only access to ${label}. Ask an admin to turn on Update for you.`,
+          error: add
+            ? `You can't add here. Ask an admin to turn on Add (or Update) for you on ${label}.`
+            : `You have view-only access to ${label}. Ask an admin to turn on Update for you.`,
           code: "forbidden",
         };
       }

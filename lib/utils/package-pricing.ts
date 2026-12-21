@@ -1,4 +1,5 @@
 import type { PartPackage, PartPackageItemRow } from "@/lib/db/types";
+import { jugsFor } from "@/lib/utils/oil-rate";
 
 /**
  * Compute the price this package item would charge today, using the live
@@ -20,12 +21,13 @@ export function effectiveCatalogPriceForItem(item: PartPackageItemRow): number {
 
   if (item.oil_type_id && item.oil_type) {
     const lpg = Number(item.oil_type.litres_per_gallon) || 4.546;
-    const ratePerLitre =
-      item.oil_container === "gallon"
-        ? Number(item.oil_type.gallon_cost_per_litre) / lpg
-        : Number(item.oil_type.bulk_cost_per_litre);
     const litres = Number(item.litres ?? 0);
-    const v = ratePerLitre * litres;
+    // Gallon oil is whole jugs at the jug price (client 2026-12-16), bulk is
+    // litres at the per-litre rate.
+    const v =
+      item.oil_container === "gallon"
+        ? jugsFor(litres, lpg) * Number(item.oil_type.gallon_cost_per_litre)
+        : Number(item.oil_type.bulk_cost_per_litre) * litres;
     return Number.isFinite(v) ? v : 0;
   }
 
