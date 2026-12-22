@@ -713,7 +713,10 @@ function SalesLineItemsTable({
   const exempt = Math.round((total - taxable) * 100) / 100;
 
   // What the invoice prints as one line: package + oil + tier. The lines stay
-  // separate here so each can be edited; this is their combined figure.
+  // separate here so each can be edited; the PACKAGE row at the top shows their
+  // combined figure and the oil and tier lines show $0.00 beside it (client
+  // 2026-12-22: "no new line — change the package price at the top, tier and oil
+  // show zero"). Display only: stored lines, HST, stock and reports don't change.
   const combined = (() => {
     const folded = foldOilChange(items, oilChangeOilTypeId);
     const oil = folded.find((it) => it.folded_oil);
@@ -721,9 +724,13 @@ function SalesLineItemsTable({
     const key = packageGroupKey(oil);
     const rows = folded.filter((it) => packageGroupKey(it) === key);
     return {
-      label: oil.package_label ?? "Package",
+      hostKey: key,
       total: Math.round(rows.reduce((s, it) => s + lineItemTotal(it), 0) * 100) / 100,
       hasTier: rows.some((it) => it.auto_fee === "oil_tier_premium"),
+      /** The oil and tier lines whose money sits in the package row. */
+      foldedKeys: new Set(
+        rows.filter((it) => it.folded_oil || it.auto_fee === "oil_tier_premium").map((it) => it.key),
+      ),
     };
   })();
 
@@ -814,7 +821,16 @@ function SalesLineItemsTable({
           />
         </td>
         <td className="py-2 px-2 text-right tabular-nums font-medium">
-          {formatMoney(lineItemTotal(it))}
+          {combined?.foldedKeys.has(it.key) ? (
+            <>
+              <span className="text-muted-foreground">{formatMoney(0)}</span>
+              <span className="block text-[10px] font-normal text-muted-foreground">
+                in package price
+              </span>
+            </>
+          ) : (
+            formatMoney(lineItemTotal(it))
+          )}
         </td>
         <td className="py-2 pl-2 text-right">
           <Button
@@ -890,6 +906,8 @@ function SalesLineItemsTable({
                         </div>
                         <p className="text-[10px] text-muted-foreground mt-1">
                           Package · {row.items.length} item{row.items.length === 1 ? "" : "s"}
+                          {combined && combined.hostKey === row.key &&
+                            ` · price includes oil${combined.hasTier ? " + tier" : ""}`}
                           {mergedCount > 0 &&
                             ` · ${mergedCount} already on the job (not charged)`}
                         </p>
@@ -905,7 +923,11 @@ function SalesLineItemsTable({
                       </td>
                       <td className="py-2 px-2 text-center text-muted-foreground">—</td>
                       <td className="py-2 px-2 text-right tabular-nums font-medium">
-                        {formatMoney(packageDisplayTotal(row.total))}
+                        {formatMoney(
+                          combined && combined.hostKey === row.key
+                            ? combined.total
+                            : packageDisplayTotal(row.total),
+                        )}
                       </td>
                       <td className="py-2 pl-2 text-right">
                         <Button
@@ -979,17 +1001,6 @@ function SalesLineItemsTable({
                 </td>
                 <td />
               </tr>
-              {combined && (
-                <tr>
-                  <td colSpan={5} className="py-1 pr-2 text-right text-xs font-medium">
-                    {combined.label} + oil{combined.hasTier ? " + tier" : ""} (one line on the invoice)
-                  </td>
-                  <td className="py-1 px-2 text-right tabular-nums text-sm font-semibold">
-                    {formatMoney(combined.total)}
-                  </td>
-                  <td />
-                </tr>
-              )}
               {exempt > 0 && (
                 <tr>
                   <td colSpan={5} className="py-1 pr-2 text-right text-[11px] text-muted-foreground">
