@@ -105,6 +105,13 @@ export interface FoldableLine extends GroupableLine {
   folded_oil?: boolean;
 }
 
+/**
+ * Packages sold beside an oil change, never the oil change itself: every
+ * grease package (trailer, truck, free, greaser refill) and a fuel filter
+ * change. The oil never prints inside one of these.
+ */
+const SIDE_PACKAGE = /greas|^\s*fuel filter change/i;
+
 /** "40 L" / "3 gal" for an oil line. */
 export function oilQtyText(it: FoldableLine): string {
   return `${Number(it.quantity)} ${it.oil_container === "gallon" ? "gal" : "L"}`;
@@ -113,9 +120,10 @@ export function oilQtyText(it: FoldableLine): string {
 /**
  * Show an oil change as ONE line: package + oil + volume tier premium (client
  * 2026-11-24, again 2026-12-03). The oil and the premium join the engine's
- * package (the first package with no oil of its own — a Trans & Diff package
- * carries its own), whether or not there is a premium. With no such package
- * the oil and premium still show as one line.
+ * package, whether or not there is a premium. That is the package with the
+ * most lines, leaving out side packages (see SIDE_PACKAGE) and any package
+ * with an oil of its own (Trans & Diff) — the order they were added in doesn't
+ * matter. With no such package the oil and premium still show as one line.
  *
  * Which oil: the job's oil-change oil (every line of it); on a job without
  * one, the only oil line. Retail oil, extra oil past the engine's capacity,
@@ -142,12 +150,19 @@ export function foldOilChange<T extends FoldableLine>(
   if (oils.length === 0) return items;
   const tiers = items.filter((it) => it.auto_fee === "oil_tier_premium");
 
-  // The engine's package: a package none of whose lines is an oil.
+  // The engine's package: most lines, first one on a tie.
   const withOil = new Set(items.filter((it) => it.oil_type_id).map((it) => packageGroupKey(it)));
-  const host = items.find((it) => {
+  const candidates = new Map<string, { first: T; lines: number }>();
+  for (const it of items) {
     const key = packageGroupKey(it);
-    return key != null && !withOil.has(key);
-  });
+    if (key == null || withOil.has(key) || SIDE_PACKAGE.test(it.package_label ?? "")) continue;
+    const seen = candidates.get(key);
+    if (seen) seen.lines += 1;
+    else candidates.set(key, { first: it, lines: 1 });
+  }
+  let best: { first: T; lines: number } | null = null;
+  for (const c of candidates.values()) if (!best || c.lines > best.lines) best = c;
+  const host = best?.first;
 
   if (host) {
     const hostKey = packageGroupKey(host);

@@ -48,6 +48,7 @@ import {
 } from "@/lib/utils/package-pricing";
 import { oilLabel } from "@/lib/utils/oil-labels";
 import { packageLaborLabel, WITHOUT_SERVICE_MARK } from "@/lib/utils/package-labor";
+import { mayOverlap } from "@/lib/utils/package-overlap";
 import { buildDisplayRows, foldOilChange, packageGroupKey } from "@/lib/utils/sales-display";
 import { AUTO_FEE_SOURCE, type AutoFee } from "@/lib/utils/sales-auto-lines";
 import { transServiceMhswUnit } from "@/lib/utils/oil-sell-options";
@@ -618,7 +619,8 @@ function SalesLineItemsTable({
   /**
    * Find items in `pkg` that duplicate something already on the job — by part
    * category, oil type, or Trans & Diff service. Each existing line is claimed
-   * at most once so two package items don't both point at the same line.
+   * at most once so two package items don't both point at the same line. The
+   * truck's, the trailer's and the free grease never duplicate each other.
    */
   const findPackageOverlaps = (pkg: PartPackageWithItems): Overlap[] => {
     const claimedKeys = new Set<string>();
@@ -642,7 +644,9 @@ function SalesLineItemsTable({
         itemLabel = pkgItem.transmission_service?.name ?? "service";
       }
       if (!match) continue;
-      const existing = items.find((it) => match!(it) && !claimedKeys.has(it.key));
+      const existing = items.find(
+        (it) => match!(it) && !claimedKeys.has(it.key) && mayOverlap(pkg.name, it),
+      );
       if (!existing) continue;
       claimedKeys.add(existing.key);
       overlaps.push({

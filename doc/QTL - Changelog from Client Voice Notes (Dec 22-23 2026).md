@@ -2,7 +2,7 @@
 
 Thirteen WhatsApp voice notes, two photos and five typed messages (folder `vo` on the Desktop). Transcribed on the PC with Whisper large-v3 (Hindi/Urdu); the English below is read from the originals.
 
-**Status (24 Dec): built and checked, not live yet.** See "Release".
+**Status (24 Dec): live** on Vercel and on our own server, both databases migrated. Two fixes from the live test go out after it. See "Release".
 
 ## What he asked and what we did
 
@@ -49,9 +49,9 @@ He drew the gallon brackets with a "?" where the amount goes, so they start from
 
 | # | What | Live (Supabase) | VM |
 |---|------|-----------------|----|
-| 0174 | Min / max for oil gallons | not yet | not yet |
-| 0175 | Gallon tiers with starting amounts; `oil_change_price` counts gallon oil by whole jugs (it multiplied the jug price by litres) | not yet | not yet |
-| 0176 | Package *without service* extra (+$5 on trailer greases); location legal name | not yet | not yet |
+| 0174 | Min / max for oil gallons | 24 Dec | 24 Dec |
+| 0175 | Gallon tiers with starting amounts; `oil_change_price` counts gallon oil by whole jugs (it multiplied the jug price by litres) | 24 Dec | 24 Dec |
+| 0176 | Package *without service* extra (+$5 on trailer greases); location legal name | 24 Dec | 24 Dec |
 
 ## How it was checked
 
@@ -59,7 +59,14 @@ He drew the gallon brackets with a "?" where the amount goes, so they start from
 - Rule tests: gallon tiers 28, free grease 16, with / without service 10, all passing.
 - The three migrations, run twice in a row on the VM's copy of the data and rolled back: staff can read gallon tiers but not change them, the owner can. `oil_change_price` matched a hand calculation on all 1,120 engine, oil and container combinations.
 - A sample pay stub PDF with a legal name: right employer, no employer contributions.
+- Clicked through on the live site as Admin, nothing saved: notes pop-up with and without a free grease, a vehicle that already used its free grease (no offer), trailer grease with and without service, an oil change by the gallon (8 gal, $15 tier), gallon tier settings, Oil detail by the gallon, gallon min / max, package and location settings, pay stub PDF.
+
+## Found in the live test and fixed
+
+1. **Oil printed inside the wrong package.** With a Trailer Grease or Free Grease added before the oil change, the oil and tier were added into the grease line on the saved job and the invoice, not into the engine's package. The total was always right. The oil now always joins the engine's package, whatever the order, and never a grease or fuel filter package. An oil top-up sold with only a grease prints on its own line. Older invoices print this way too when reprinted.
+2. **Trailer grease came out $1.58 short.** Adding it next to an oil change or a free grease asked "already on this job", and *Merge* took the grease off its price ($18.41 instead of $19.99). The truck's, the trailer's and the free grease no longer count as duplicates of each other. Two of the same kind still ask.
 
 ## Release
 
-Not pushed, deployed or migrated yet, and not clicked through in the running app.
+- `e788644`: GitHub, Vercel and our server, 24 Dec. Migrations 0174-0176 on both databases, 24 Dec.
+- The two fixes above need no migration.
