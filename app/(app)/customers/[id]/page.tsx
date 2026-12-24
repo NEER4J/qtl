@@ -21,14 +21,13 @@ import {
   getCustomerJobTotals,
   getCustomerRenameLinks,
   getCustomerSalesHistory,
-  listFreeGreaseUsedVehicleIds,
+  listFreeGreaseOffers,
 } from "@/lib/actions/customers";
 import { fetchCustomerCreditBalance } from "@/lib/actions/customer-credits";
 import { getCustomerVehicles } from "@/lib/actions/vehicles";
 import { requireProfile } from "@/lib/auth/require";
 import { isPageAllowed } from "@/lib/permissions/check";
 import { pageKeyForRequestPath } from "@/lib/permissions/registry";
-import { isVehicleFreeGreaseEligible, vehicleFreeGreaseUntil } from "@/lib/utils/free-grease";
 import { isFreeOilChangeEligible } from "@/lib/utils/free-oil-change";
 import { formatDate, formatMoney } from "@/lib/utils/format";
 
@@ -47,7 +46,7 @@ export default async function CustomerDetailPage({
   // customer and vehicle reads rather than waiting for every first read.
   const customerPromise = getCustomer(id);
   const vehiclesPromise = getCustomerVehicles(id);
-  const [customer, jobs, totals, vehicles, storeCredit, renameLinks, greaseUsedIds, profile] =
+  const [customer, jobs, totals, vehicles, storeCredit, renameLinks, greaseOffers, profile] =
     await Promise.all([
       customerPromise,
       getCustomerSalesHistory(id),
@@ -55,7 +54,7 @@ export default async function CustomerDetailPage({
       vehiclesPromise,
       fetchCustomerCreditBalance(id),
       customerPromise.then((c) => (c ? getCustomerRenameLinks(c) : null)),
-      vehiclesPromise.then((vs) => listFreeGreaseUsedVehicleIds(vs.map((v) => v.id))),
+      vehiclesPromise.then((vs) => listFreeGreaseOffers(vs.map((v) => v.id))),
       requireProfile(),
     ]);
   if (!customer || !renameLinks) notFound();
@@ -71,9 +70,8 @@ export default async function CustomerDetailPage({
   const displayName =
     customer.billing_name ?? customer.last_or_company ?? "(no name)";
 
-  // Free grease is per vehicle: once, in each vehicle's first 30 days.
-  const usedGrease = new Set(greaseUsedIds);
-  const greaseVehicles = vehicles.filter((v) => isVehicleFreeGreaseEligible(v, usedGrease));
+  // Free grease is per vehicle: once, within 30 days of its oil change.
+  const greaseVehicles = vehicles.filter((v) => greaseOffers[v.id]);
   const oilChangeEligible = isFreeOilChangeEligible(customer);
 
   return (
@@ -90,7 +88,7 @@ export default async function CustomerDetailPage({
             {!customer.active && <Badge variant="secondary">Inactive</Badge>}
             {greaseVehicles.map((v) => (
               <Badge key={v.id} className="bg-emerald-600 hover:bg-emerald-700">
-                Free grease · {v.license_plate} until {formatDate(vehicleFreeGreaseUntil(v))}
+                Free grease · {v.license_plate} until {formatDate(greaseOffers[v.id]!.until)}
               </Badge>
             ))}
             {oilChangeEligible && (

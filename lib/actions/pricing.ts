@@ -22,6 +22,7 @@ import type {
   PartPackageWithItems,
   ServiceCost,
   StatutoryRate,
+  GallonTier,
   VolumeTier,
 } from "@/lib/db/types";
 import {
@@ -62,6 +63,7 @@ import {
   UpdatePartPackageInput,
   UpdateServiceCostInput,
   UpdateTransmissionServiceInput,
+  SetGallonTiersInput,
   UpdateVolumeTierInput,
   UpsertEngineFilterInput,
 } from "@/lib/schemas/pricing";
@@ -88,11 +90,19 @@ import {
   getCachedActivePartCategories,
   getCachedAppSettings,
   getCachedServiceCosts,
+  getCachedGallonTiers,
   getCachedVolumeTiers,
   revalidateReference,
 } from "@/lib/cache/reference";
 import { applyPartsSearch, orFilterValue } from "@/lib/utils/parts-search";
 import { jugsFor } from "@/lib/utils/oil-rate";
+import {
+  gallonTierFor,
+  hasGallonTiers,
+  volumeTierPremium,
+  type GallonTierRow,
+  type VolumeTierRow,
+} from "@/lib/utils/oil-tier";
 import { costBucketFor } from "@/lib/utils/cost-bucket";
 import {
   engineRowKey,
@@ -408,6 +418,12 @@ export async function listVolumeTiers(): Promise<VolumeTier[]> {
   // Cached across requests (every sales job form reads it); pricing writes
   // clear it through revalidatePricing.
   return (await getCachedVolumeTiers()) as VolumeTier[];
+}
+
+/** Tiers by whole jugs, for oil changes poured from gallons (0175). Null until
+ *  that migration is applied. */
+export async function listGallonTiers(): Promise<GallonTier[] | null> {
+  return (await getCachedGallonTiers()) as GallonTier[] | null;
 }
 
 // ============================================================================
@@ -727,6 +743,7 @@ async function loadOilPricingData(supabase: Awaited<ReturnType<typeof createClie
     oilTypesRes,
     filtersRes,
     tiersRes,
+    gallonTiers,
     overrideRows,
     matchEnginePackage,
     locksRes,
@@ -754,6 +771,7 @@ async function loadOilPricingData(supabase: Awaited<ReturnType<typeof createClie
         .from("engine_filters")
         .select("*, parts:part_id(cost, mhsw_fee, service_costs:service_cost_id(cost))"),
       supabase.from("volume_tiers").select("oil_type_id, min_litres, premium"),
+      listGallonTiers(),
       // ~1,400 rows and growing — past the 1000-row REST cap, which .limit()
       // can't lift. Page through them (see fetchAllRows). Reading only the
       // first 1000 left every override past the cap invisible: those rows
@@ -788,6 +806,7 @@ async function loadOilPricingData(supabase: Awaited<ReturnType<typeof createClie
     oilTypesRes,
     filtersRes,
     tiersRes,
+    gallonTiers: gallonTiers ?? [],
     overrideRows,
     matchEnginePackage,
     locksRes,
@@ -803,7 +822,7 @@ type OilPricingData = Awaited<ReturnType<typeof loadOilPricingData>>;
  *  filters, the oil group's rate, tier premium, overrides and live locks. */
 function priceOilRows(d: OilPricingData, oilType: OilType, container: "bulk" | "gallon") {
   const oilTypes = (d.oilTypesRes.data ?? []) as OilType[];
-  const { enginesRes, filtersRes, tiersRes, overrideRows, matchEnginePackage, locksRes, filterOptions, groupsRes } = d;
+  const { enginesRes, filtersRes, tiersRes, gallonTiers, overrideRows, matchEnginePackage, locksRes, filterOptions, groupsRes } = d;
 
   type LockRow = {
     id: string;
@@ -882,18 +901,12 @@ function priceOilRows(d: OilPricingData, oilType: OilType, container: "bulk" | "
     );
   }
 
-  type TierRow = { oil_type_id: string; min_litres: number; premium: number };
-  /** The volume tier premium `oilId` charges at `cap` litres. */
-  const tierFor = (oilId: string, cap: number): number => {
-    let best: TierRow | null = null;
-    for (const t of (tiersRes.data ?? []) as TierRow[]) {
-      if (t.oil_type_id !== oilId) continue;
-      if (Number(t.min_litres) <= cap && (!best || Number(t.min_litres) > Number(best.min_litres))) {
-        best = t;
-      }
-    }
-    return best ? Number(best.premium) : 0;
-  };
+  /** The tier premium `oilId` charges on this engine: by whole jugs for gallon
+   *  (0175) when it has gallon tiers, else by litres — as a sales job does. */
+  const tierFor = (oilId: string, cap: number, jugs: number | null): number =>
+    jugs != null && hasGallonTiers(gallonTiers as GallonTierRow[], oilId)
+      ? Number(gallonTierFor(gallonTiers as GallonTierRow[], oilId, jugs)?.premium ?? 0) || 0
+      : volumeTierPremium((tiersRes.data ?? []) as VolumeTierRow[], oilId, cap);
 
   /** Round any positive price up to the next .99. Anything ≤ 0 → null. */
   const round99 = (n: number): number | null =>
@@ -980,14 +993,14 @@ function priceOilRows(d: OilPricingData, oilType: OilType, container: "bulk" | "
     const extras = match.extras;
     const fuelCost = extras?.fuel ?? 0;
     const greaseCost = extras?.grease ?? 0;
-    // The tier this grade would charge on its own, and the one the group's
-    // selling price carries (the dearest grade's, in highest-cost mode).
-    const ownTier = tierFor(oilType.id, cap);
-    const tier = groupPriced ? tierFor(tierOilId, cap) : ownTier;
     // Gallon oil is costed by WHOLE jugs (round up), not litres × per-litre cost
     // — an opened jug can't be sold on (client 2026-12-16, sheet "Litre VS
     // Gallon Price"). Matches the sales form, which adds ceil(litres / jug).
     const jugs = container === "gallon" && lpg > 0 ? jugsFor(cap, lpg) : null;
+    // The tier this grade would charge on its own, and the one the group's
+    // selling price carries (the dearest grade's, in highest-cost mode).
+    const ownTier = tierFor(oilType.id, cap, jugs);
+    const tier = groupPriced ? tierFor(tierOilId, cap, jugs) : ownTier;
     const oilCost = Number.isFinite(ownPerLitre)
       ? jugs != null
         ? jugs * Number(oilType.gallon_cost_per_litre)
@@ -2632,6 +2645,42 @@ export const updateVolumeTier = wrapAction({
   },
 });
 
+/**
+ * Save the gallon tiers of one oil, or the same set on several (0175). The set
+ * replaces what those oils had; an empty one puts them back on their litre
+ * tiers. New brackets go in before old ones come out, so an oil change priced
+ * in between never finds none.
+ */
+export const setGallonTiers = wrapAction({
+  schema: SetGallonTiersInput,
+  page: "settings_pricing_volume_tiers",
+  roles: ["owner", "co_owner"],
+  handler: async ({ oil_type_ids, tiers }): Promise<{ oils: number }> => {
+    const supabase = await createClient();
+    const needs0175 = (err: { code?: string }) =>
+      isMissingRelation(err)
+        ? new Error("Gallon tiers need migration 0175_gallon_tiers.sql — apply it to the database, then try again.")
+        : err;
+    if (tiers.length > 0) {
+      const { error } = await supabase
+        .from("gallon_tiers")
+        .upsert(
+          oil_type_ids.flatMap((oil_type_id) => tiers.map((t) => ({ oil_type_id, ...t }))),
+          { onConflict: "oil_type_id,min_jugs" },
+        );
+      if (error) throw needs0175(error);
+    }
+    let stale = supabase.from("gallon_tiers").delete().in("oil_type_id", oil_type_ids);
+    if (tiers.length > 0) {
+      stale = stale.not("min_jugs", "in", `(${tiers.map((t) => t.min_jugs).join(",")})`);
+    }
+    const { error: delErr } = await stale;
+    if (delErr) throw needs0175(delErr);
+    revalidatePricing("volume-tiers");
+    return { oils: oil_type_ids.length };
+  },
+});
+
 export const deleteVolumeTier = wrapAction({
   schema: DeleteVolumeTierInput,
   page: "settings_pricing_volume_tiers",
@@ -3554,25 +3603,47 @@ export async function listPackagesForPicker(): Promise<PartPackageWithItems[]> {
   }));
 }
 
+/** Write a package with its "without service" extra (0176), or without it on a
+ *  database that doesn't have the column yet. */
+async function writeWithoutServiceExtra<R extends { error: { code?: string; message?: string } | null }>(
+  value: number | null | undefined,
+  write: (extra: { without_service_extra?: number | null }) => PromiseLike<R>,
+): Promise<R> {
+  // 0 means the same as blank: one price, and nothing to ask on the job form.
+  const res = await write(value === undefined ? {} : { without_service_extra: value || null });
+  if (!isMissingColumn(res.error, "without_service_extra")) return res;
+  if (value) {
+    throw new Error(
+      "The without-service price needs migration 0176_without_service_and_legal_name.sql — apply it to the database, then try again.",
+    );
+  }
+  return write({});
+}
+
 export const createPartPackage = wrapAction({
   schema: CreatePartPackageInput,
   page: "settings_pricing_packages",
   roles: ["owner", "co_owner"],
   handler: async (input, profile): Promise<PartPackage> => {
     const supabase = await createClient();
-    const { data: pkg, error: pkgErr } = await supabase
-      .from("part_packages")
-      .insert({
-        name: input.name.trim(),
-        description: input.description ?? null,
-        active: input.active,
-        labor_selling_price: input.labor_selling_price,
-        labor_description: input.labor_description ?? null,
-        created_by: profile.id,
-        updated_by: profile.id,
-      })
-      .select("*")
-      .single();
+    const { data: pkg, error: pkgErr } = await writeWithoutServiceExtra(
+      input.without_service_extra,
+      (extra) =>
+        supabase
+          .from("part_packages")
+          .insert({
+            name: input.name.trim(),
+            description: input.description ?? null,
+            active: input.active,
+            labor_selling_price: input.labor_selling_price,
+            labor_description: input.labor_description ?? null,
+            ...extra,
+            created_by: profile.id,
+            updated_by: profile.id,
+          })
+          .select("*")
+          .single(),
+    );
     if (pkgErr) throw pkgErr;
 
     const rows = input.items.map((it, i) => ({
@@ -3613,19 +3684,24 @@ export const updatePartPackage = wrapAction({
       );
     }
 
-    const { data: pkg, error: pkgErr } = await supabase
-      .from("part_packages")
-      .update({
-        name: fields.name.trim(),
-        description: fields.description ?? null,
-        active: fields.active,
-        labor_selling_price: fields.labor_selling_price,
-        labor_description: fields.labor_description ?? null,
-        updated_by: profile.id,
-      })
-      .eq("id", id)
-      .select("*")
-      .single();
+    const { data: pkg, error: pkgErr } = await writeWithoutServiceExtra(
+      fields.without_service_extra,
+      (extra) =>
+        supabase
+          .from("part_packages")
+          .update({
+            name: fields.name.trim(),
+            description: fields.description ?? null,
+            active: fields.active,
+            labor_selling_price: fields.labor_selling_price,
+            labor_description: fields.labor_description ?? null,
+            ...extra,
+            updated_by: profile.id,
+          })
+          .eq("id", id)
+          .select("*")
+          .single(),
+    );
     if (pkgErr) throw pkgErr;
 
     // Replace-all for the items this form manages (parts + Trans & Diff

@@ -39,6 +39,9 @@ export default async function InventoryPage() {
   // against its own threshold; stock at another shop doesn't cover it.
   const lowParts = data.parts.filter(isLowAnywhere).length;
   const lowOils = oilData.oils.filter(isLowAnywhere).length;
+  const lowGallons = oilData.oils.filter((o) =>
+    isLowAnywhere({ qtyByLocation: o.jugsByLocation, limitsByLocation: o.jugLimitsByLocation }),
+  ).length;
 
   return (
     <div className="flex flex-col gap-4">
@@ -116,7 +119,7 @@ export default async function InventoryPage() {
       </PageHelp>
       </div>
 
-      {(lowParts > 0 || lowOils > 0) && (
+      {(lowParts > 0 || lowOils > 0 || lowGallons > 0) && (
         <div className="flex items-start gap-2 rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300 print:hidden">
           <TriangleAlert className="mt-0.5 size-4 shrink-0" />
           <span>
@@ -124,6 +127,7 @@ export default async function InventoryPage() {
             {[
               lowParts > 0 ? `${lowParts} part${lowParts === 1 ? "" : "s"}` : null,
               lowOils > 0 ? `${lowOils} oil${lowOils === 1 ? "" : "s"}` : null,
+              lowGallons > 0 ? `${lowGallons} oil gallon${lowGallons === 1 ? "" : "s"}` : null,
             ]
               .filter(Boolean)
               .join(" and ")}{" "}
@@ -149,7 +153,9 @@ export default async function InventoryPage() {
           <TabsTrigger value="oils">
             Oils ({oilData.oils.length}){lowOils > 0 ? ` · ${lowOils} low` : ""}
           </TabsTrigger>
-          <TabsTrigger value="gallons">Oil gallons</TabsTrigger>
+          <TabsTrigger value="gallons">
+            Oil gallons{lowGallons > 0 ? ` · ${lowGallons} low` : ""}
+          </TabsTrigger>
         </TabsList>
         <TabsContent value="parts" className="mt-4">
           <InventoryTable data={data} canEdit={canEdit} canEditLimits={canEditLimits} />
@@ -158,7 +164,7 @@ export default async function InventoryPage() {
           <OilInventoryTable data={oilData} canEdit={canEdit} canEditLimits={canEditLimits} />
         </TabsContent>
         <TabsContent value="gallons" className="mt-4">
-          <OilJugsTable data={oilData} canEdit={canEdit} />
+          <OilJugsTable data={oilData} canEdit={canEdit} canEditLimits={canEditLimits} />
         </TabsContent>
       </Tabs>
     </div>

@@ -28,6 +28,7 @@ export default async function LocationsPage() {
         <ul>
           <li><strong>Start here when setting up.</strong> Users, sales, expenses and payroll all need a shop assigned, so add your shops before inviting staff.</li>
           <li><strong>Code</strong> (AYR, FE, NP) is used in invoice prefixes and reports. Keep it short.</li>
+          <li><strong>Legal company name</strong> is the employer printed on that shop&apos;s pay stubs. Each shop has its own; blank prints the business name used on invoices.</li>
           <li><strong>Deactivate</strong> hides a shop from forms but keeps all its history.</li>
           <li>You can&apos;t fully delete a shop — too much history depends on it. Deactivate instead.</li>
         </ul>

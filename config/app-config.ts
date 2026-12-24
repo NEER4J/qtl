@@ -5,7 +5,7 @@ export const APP_CONFIG = {
   fullName: "Quick Truck Lube & Oil",
   tagline: "Sales, expenses, payroll, and reporting — all three shops in one place.",
   version: "1.0.0",
-  copyright: `© ${currentYear} Quick Truck Lube & Oil Ltd.`,
+  copyright: `© ${currentYear} Quick Truck Lube`,
   meta: {
     title: "QTL — Quick Truck Lube & Oil",
     description:

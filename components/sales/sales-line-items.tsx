@@ -47,7 +47,7 @@ import {
   isPartPackageLocked,
 } from "@/lib/utils/package-pricing";
 import { oilLabel } from "@/lib/utils/oil-labels";
-import { packageLaborLabel } from "@/lib/utils/package-labor";
+import { packageLaborLabel, WITHOUT_SERVICE_MARK } from "@/lib/utils/package-labor";
 import { buildDisplayRows, foldOilChange, packageGroupKey } from "@/lib/utils/sales-display";
 import { AUTO_FEE_SOURCE, type AutoFee } from "@/lib/utils/sales-auto-lines";
 import { transServiceMhswUnit } from "@/lib/utils/oil-sell-options";
@@ -216,6 +216,8 @@ export function packageLineItems(
   // Items to bring in as merged duplicates: kept visible but billed at $0,
   // with the waived price recorded for the "merged / saved" indicator.
   mergeItemIds: ReadonlySet<string> = new Set(),
+  // Sold without an oil change (0176): the package's extra goes on its labour.
+  withoutService = false,
 ): LineItem[] {
   const locked = isPartPackageLocked(pkg);
   // One group id per expansion so the whole package collapses to one line,
@@ -300,13 +302,14 @@ export function packageLineItems(
   const laborSell = locked
     ? Number(pkg.labor_locked_selling_price ?? pkg.labor_selling_price) || 0
     : Number(pkg.labor_selling_price) || 0;
-  if (laborSell > 0) {
+  const extra = withoutService ? withoutServiceExtra(pkg) : 0;
+  if (laborSell + extra > 0) {
     rows.push(
       newLineItem({
         part_id: null,
-        description: packageLaborLabel(pkg.labor_description),
+        description: `${packageLaborLabel(pkg.labor_description)}${extra > 0 ? ` ${WITHOUT_SERVICE_MARK}` : ""}`,
         quantity: 1,
-        unit_price: laborSell,
+        unit_price: Math.round((laborSell + extra) * 100) / 100,
         is_taxable: true,
         unit_of_measure: null,
         package_label: pkg.name,
@@ -315,6 +318,12 @@ export function packageLineItems(
     );
   }
   return rows;
+}
+
+/** What the package costs more without an oil change; 0 = it has one price. */
+function withoutServiceExtra(pkg: PartPackageWithItems): number {
+  const extra = Number(pkg.without_service_extra);
+  return Number.isFinite(extra) && extra > 0 ? extra : 0;
 }
 
 /** An oil line sitting at $0 because no selling price is set for that oil — it
@@ -375,6 +384,13 @@ type PendingAdd =
       kind: "package";
       pkg: PartPackageWithItems;
       overlaps: Overlap[];
+      withoutService: boolean;
+    }
+  | {
+      // A package with two prices (trailer grease): with an oil change, or
+      // without one (client 2026-12-23).
+      kind: "service";
+      pkg: PartPackageWithItems;
     }
   | {
       // Single part picked from the catalogue — ask which price tier to charge
@@ -401,6 +417,7 @@ function SalesLineItemsTable({
   oilTypes = NO_OIL_TYPES,
   oilGroups = NO_OIL_GROUPS,
   oilChangeOilTypeId,
+  isOilChange = false,
 }: {
   items: LineItem[];
   /** `waive` says staff just took over an automatic charge (edited or deleted
@@ -412,6 +429,8 @@ function SalesLineItemsTable({
   oilGroups?: OilGroup[];
   /** The job's oil-change oil — shown combined with its package and tier. */
   oilChangeOilTypeId?: string | null;
+  /** The job is an oil change: which of a package's two prices is suggested. */
+  isOilChange?: boolean;
 }) {
   const [pending, setPending] = useState<PendingAdd | null>(null);
   // Re-entry guard: a fast double-click on a dialog's confirm button could fire
@@ -638,13 +657,32 @@ function SalesLineItemsTable({
   };
 
   const addPackage = (pkg: PartPackageWithItems) => {
+    if (withoutServiceExtra(pkg) > 0) {
+      addingRef.current = false;
+      setPending({ kind: "service", pkg });
+      return;
+    }
+    addPackageAt(pkg, false);
+  };
+
+  /** Add the package with its price settled, asking about duplicates first. */
+  const addPackageAt = (pkg: PartPackageWithItems, withoutService: boolean) => {
     const overlaps = findPackageOverlaps(pkg);
     if (overlaps.length > 0) {
       addingRef.current = false;
-      setPending({ kind: "package", pkg, overlaps });
+      setPending({ kind: "package", pkg, overlaps, withoutService });
       return;
     }
-    onChange([...items, ...packageLineItems(pkg)]);
+    onChange([...items, ...packageLineItems(pkg, undefined, withoutService)]);
+    setPending(null);
+  };
+
+  /** With / without service picked for a package with two prices. */
+  const chooseService = (withoutService: boolean) => {
+    if (!pending || pending.kind !== "service") return;
+    if (addingRef.current) return;
+    addingRef.current = true;
+    addPackageAt(pending.pkg, withoutService);
   };
 
   const bumpExisting = (key: string, delta: number) =>
@@ -666,7 +704,7 @@ function SalesLineItemsTable({
     if (addingRef.current) return;
     addingRef.current = true;
     const mergeIds = new Set<string>(pending.overlaps.map((o) => o.pkgItemId));
-    onChange([...items, ...packageLineItems(pending.pkg, mergeIds)]);
+    onChange([...items, ...packageLineItems(pending.pkg, mergeIds, pending.withoutService)]);
     setPending(null);
   };
 
@@ -677,7 +715,7 @@ function SalesLineItemsTable({
     if (!pending || pending.kind !== "package") return;
     if (addingRef.current) return;
     addingRef.current = true;
-    onChange([...items, ...packageLineItems(pending.pkg)]);
+    onChange([...items, ...packageLineItems(pending.pkg, undefined, pending.withoutService)]);
     setPending(null);
   };
 
@@ -713,10 +751,7 @@ function SalesLineItemsTable({
   const exempt = Math.round((total - taxable) * 100) / 100;
 
   // What the invoice prints as one line: package + oil + tier. The lines stay
-  // separate here so each can be edited; the PACKAGE row at the top shows their
-  // combined figure and the oil and tier lines show $0.00 beside it (client
-  // 2026-12-22: "no new line — change the package price at the top, tier and oil
-  // show zero"). Display only: stored lines, HST, stock and reports don't change.
+  // separate here so each can be edited; this is their combined figure.
   const combined = (() => {
     const folded = foldOilChange(items, oilChangeOilTypeId);
     const oil = folded.find((it) => it.folded_oil);
@@ -724,13 +759,9 @@ function SalesLineItemsTable({
     const key = packageGroupKey(oil);
     const rows = folded.filter((it) => packageGroupKey(it) === key);
     return {
-      hostKey: key,
+      label: oil.package_label ?? "Package",
       total: Math.round(rows.reduce((s, it) => s + lineItemTotal(it), 0) * 100) / 100,
       hasTier: rows.some((it) => it.auto_fee === "oil_tier_premium"),
-      /** The oil and tier lines whose money sits in the package row. */
-      foldedKeys: new Set(
-        rows.filter((it) => it.folded_oil || it.auto_fee === "oil_tier_premium").map((it) => it.key),
-      ),
     };
   })();
 
@@ -821,16 +852,7 @@ function SalesLineItemsTable({
           />
         </td>
         <td className="py-2 px-2 text-right tabular-nums font-medium">
-          {combined?.foldedKeys.has(it.key) ? (
-            <>
-              <span className="text-muted-foreground">{formatMoney(0)}</span>
-              <span className="block text-[10px] font-normal text-muted-foreground">
-                in package price
-              </span>
-            </>
-          ) : (
-            formatMoney(lineItemTotal(it))
-          )}
+          {formatMoney(lineItemTotal(it))}
         </td>
         <td className="py-2 pl-2 text-right">
           <Button
@@ -906,8 +928,8 @@ function SalesLineItemsTable({
                         </div>
                         <p className="text-[10px] text-muted-foreground mt-1">
                           Package · {row.items.length} item{row.items.length === 1 ? "" : "s"}
-                          {combined && combined.hostKey === row.key &&
-                            ` · price includes oil${combined.hasTier ? " + tier" : ""}`}
+                          {row.items.some((it) => it.description.endsWith(WITHOUT_SERVICE_MARK)) &&
+                            " · without service"}
                           {mergedCount > 0 &&
                             ` · ${mergedCount} already on the job (not charged)`}
                         </p>
@@ -923,11 +945,7 @@ function SalesLineItemsTable({
                       </td>
                       <td className="py-2 px-2 text-center text-muted-foreground">—</td>
                       <td className="py-2 px-2 text-right tabular-nums font-medium">
-                        {formatMoney(
-                          combined && combined.hostKey === row.key
-                            ? combined.total
-                            : packageDisplayTotal(row.total),
-                        )}
+                        {formatMoney(packageDisplayTotal(row.total))}
                       </td>
                       <td className="py-2 pl-2 text-right">
                         <Button
@@ -1001,6 +1019,17 @@ function SalesLineItemsTable({
                 </td>
                 <td />
               </tr>
+              {combined && (
+                <tr>
+                  <td colSpan={5} className="py-1 pr-2 text-right text-xs font-medium">
+                    {combined.label} + oil{combined.hasTier ? " + tier" : ""} (one line on the invoice)
+                  </td>
+                  <td className="py-1 px-2 text-right tabular-nums text-sm font-semibold">
+                    {formatMoney(combined.total)}
+                  </td>
+                  <td />
+                </tr>
+              )}
               {exempt > 0 && (
                 <tr>
                   <td colSpan={5} className="py-1 pr-2 text-right text-[11px] text-muted-foreground">
@@ -1040,6 +1069,8 @@ function SalesLineItemsTable({
         onDecline={declinePending}
         onAddAtPrice={addPartAtPrice}
         onChargeUpgrade={chargeUpgrade}
+        onChooseService={chooseService}
+        hasOilChange={isOilChange}
         onCancel={() => setPending(null)}
       />
     </div>
@@ -1052,6 +1083,8 @@ function CategoryDuplicateDialog({
   onDecline,
   onAddAtPrice,
   onChargeUpgrade,
+  onChooseService,
+  hasOilChange,
   onCancel,
 }: {
   pending: PendingAdd | null;
@@ -1059,6 +1092,8 @@ function CategoryDuplicateDialog({
   onDecline: () => void;
   onAddAtPrice: (price: number) => void;
   onChargeUpgrade: () => void;
+  onChooseService: (withoutService: boolean) => void;
+  hasOilChange: boolean;
   onCancel: () => void;
 }) {
   if (!pending) return null;
@@ -1082,6 +1117,13 @@ function CategoryDuplicateDialog({
               </AlertDialogAction>
             </AlertDialogFooter>
           </>
+        ) : pending.kind === "service" ? (
+          <ServiceDialogBody
+            pkg={pending.pkg}
+            hasOilChange={hasOilChange}
+            onChoose={onChooseService}
+            onCancel={onCancel}
+          />
         ) : (
           <TierDialogBody
             pending={pending}
@@ -1205,6 +1247,62 @@ function TierDialogBody({
               : `Just apply the ${formatMoney(pending.delta)} credit`}
           </Button>
         )}
+      </AlertDialogFooter>
+    </>
+  );
+}
+
+/**
+ * With / Without Service for a package that has both prices (0176), laid out
+ * like the part dialog. The one that fits the job is filled in: an oil change
+ * on the job means "with service". Staff still choose.
+ */
+function ServiceDialogBody({
+  pkg,
+  hasOilChange,
+  onChoose,
+  onCancel,
+}: {
+  pkg: PartPackageWithItems;
+  hasOilChange: boolean;
+  onChoose: (withoutService: boolean) => void;
+  onCancel: () => void;
+}) {
+  const priceOf = (withoutService: boolean) =>
+    lineItemsSubTotal(packageLineItems(pkg, undefined, withoutService));
+  const options = [
+    { key: "with", label: "With Service", hint: "together with an oil change", without: false },
+    { key: "without", label: "Without Service", hint: "on its own, no oil change", without: true },
+  ];
+  return (
+    <>
+      <AlertDialogHeader>
+        <AlertDialogTitle>Add {pkg.name}</AlertDialogTitle>
+        <AlertDialogDescription>
+          {hasOilChange
+            ? "This job is an oil change, so With Service is the usual price."
+            : "This job has no oil change, so Without Service is the usual price."}
+        </AlertDialogDescription>
+      </AlertDialogHeader>
+      <div className="grid gap-2">
+        {options.map((o) => (
+          <Button
+            key={o.key}
+            type="button"
+            variant={o.without !== hasOilChange ? "default" : "outline"}
+            onClick={() => onChoose(o.without)}
+            className="flex h-auto w-full items-center justify-between py-2"
+          >
+            <span className="text-left">
+              {o.label}
+              <span className="ml-1 text-xs opacity-75">· {o.hint}</span>
+            </span>
+            <span className="tabular-nums font-medium">{formatMoney(priceOf(o.without))}</span>
+          </Button>
+        ))}
+      </div>
+      <AlertDialogFooter>
+        <AlertDialogCancel onClick={onCancel}>Cancel</AlertDialogCancel>
       </AlertDialogFooter>
     </>
   );

@@ -289,6 +289,35 @@ export const getCachedVolumeTiers = cachedReference(
 );
 
 /**
+ * Gallon tiers (0175) — read with the volume tiers. Like the filter options, a
+ * missing table throws out of the cached read so "not there yet" is never
+ * cached; it comes back as null, and the litre tiers apply to everything.
+ */
+const cachedGallonTiers = cachedReference(
+  "gallon-tiers",
+  REFERENCE_TAGS.pricing,
+  async (db) => {
+    const { data, error } = await db
+      .from("gallon_tiers")
+      .select("*")
+      .order("oil_type_id")
+      .order("min_jugs");
+    if (error) throw error;
+    return data ?? [];
+  },
+);
+
+export async function getCachedGallonTiers() {
+  try {
+    return await cachedGallonTiers();
+  } catch (error) {
+    const code = (error as { code?: string } | null)?.code;
+    if (code === "PGRST205" || code === "42P01") return null;
+    throw error;
+  }
+}
+
+/**
  * Active oil groups — read on every sales job form too. Like the filter
  * options, a missing table (before 0133) throws out of the cached read so the
  * empty answer is never cached.

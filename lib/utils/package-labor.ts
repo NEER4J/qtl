@@ -5,3 +5,6 @@ export function packageLaborLabel(description: string | null | undefined): strin
   const d = (description ?? "").trim();
   return d === "" || d === "0" ? "Labor" : d;
 }
+
+/** Ends the labour line of a package sold at its "without service" price (0176). */
+export const WITHOUT_SERVICE_MARK = "(without service)";

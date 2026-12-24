@@ -35,6 +35,7 @@ export default async function PartPackagesPage() {
         <ul>
           <li>Unit price is pulled from the parts catalogue when the package is added, so list-price changes flow through automatically.</li>
           <li>Deactivate a package to remove it from the picker without losing it.</li>
+          <li><strong>With / without service</strong>: set <em>Extra without service</em> on a package (the trailer greases have $5) and the job form asks which price to charge, suggesting <em>With Service</em> on an oil change and <em>Without Service</em> on any other job.</li>
           <li>Each part can only appear once per package — change the quantity instead of adding it twice.</li>
         </ul>
       </PageHelp>

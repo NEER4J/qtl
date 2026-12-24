@@ -17,6 +17,10 @@
 // The tier of an oil change's oil is priced on the engine's capacity at most
 // (tierCaps), so selling extra oil never moves it (client 2026-11-03).
 //
+// An oil change poured from gallons uses the oil's GALLON tiers, by whole jugs
+// (0175, client 2026-12-23). Jugs sold any other way — over the counter, or to
+// take along with a bulk oil change — keep the litre rule.
+//
 // Rules shared by all of them:
 //   * the form reconciles only when staff change the lines (or the free-grease
 //     tick) — never just because a job was opened, so old invoices don't move;
@@ -29,7 +33,14 @@
 // Plain module (no "use server") — the form runs this in the browser.
 
 import type { CostBucket } from "@/lib/utils/cost-bucket";
-import { volumeTierFor, type VolumeTierRow } from "@/lib/utils/oil-tier";
+import {
+  gallonTierFor,
+  hasGallonTiers,
+  volumeTierFor,
+  type GallonTierRow,
+  type VolumeTierRow,
+} from "@/lib/utils/oil-tier";
+import { jugsFor } from "@/lib/utils/oil-rate";
 import { oilMhswRate } from "@/lib/utils/oil-sell-options";
 import type { OilType } from "@/lib/db/types";
 
@@ -87,6 +98,14 @@ export interface AutoLineContext {
    * capacity) must not move the tier — the price list prices it at capacity.
    */
   tierCaps?: ReadonlyMap<string, number>;
+  /** Tiers by whole jugs, for the oil change's oil when it's poured from gallons. */
+  gallonTiers?: readonly GallonTierRow[];
+  /**
+   * The oil this oil change pours from gallons: its id, ANY_GALLON_OIL when no
+   * oil is picked on the oil change, null when the job is not an oil change, is
+   * a bulk one, or was saved before gallon tiers.
+   */
+  gallonOil?: string | null;
   /** app_settings.grease_only_fee; 0 turns the fee off. */
   greaseOnlyFee: number;
   freeGreaseApplied: boolean;
@@ -104,8 +123,23 @@ export interface AutoLineContext {
   bucketOf: (categoryId: string | null | undefined) => CostBucket;
 }
 
+/** gallonOil for an oil change with no oil picked: whatever is on it in jugs. */
+export const ANY_GALLON_OIL = "any";
+/** In the description of a premium charged by jugs — also how a saved job shows
+ *  that it was priced that way. */
+export const GALLON_TIER_MARK = "gal tier";
+
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const fmtLitres = (n: number) => `${Number(n.toFixed(2))} L`;
+
+/** An oil line the tier is priced on: standalone, sold (not a return, not the
+ *  customer's own), and not a retail litre — extra oil or a walk-in's. */
+function isTierOil(it: AutoLineItem): boolean {
+  if (!it.oil_type_id || it.package_group || it.auto_fee || it.is_customer_supplied) return false;
+  // Retail oil (extra oil, a walk-in's litre or two — 0170) has its own price.
+  if (it.is_extra_oil || it.oil_container === "retail") return false;
+  return Number(it.unit_price) >= 0 && (Number(it.quantity) || 0) > 0;
+}
 
 /**
  * Litres of each oil on the job that the tier is priced on: standalone oil
@@ -122,12 +156,8 @@ export function oilLitresByType(
 ): Map<string, number> {
   const out = new Map<string, number>();
   for (const it of items) {
-    if (!it.oil_type_id || it.package_group || it.auto_fee || it.is_customer_supplied) continue;
-    // Retail oil (extra oil, a walk-in's litre or two — 0170) has its own price.
-    if (it.is_extra_oil || it.oil_container === "retail") continue;
-    if (Number(it.unit_price) < 0) continue;
+    if (!it.oil_type_id || !isTierOil(it)) continue;
     const qty = Number(it.quantity) || 0;
-    if (qty <= 0) continue;
     let litres = qty;
     if (it.oil_container === "gallon") {
       const lpg = Number(oilTypes.find((o) => o.id === it.oil_type_id)?.litres_per_gallon);
@@ -144,19 +174,60 @@ export function oilLitresByType(
   return out;
 }
 
+/**
+ * Whole jugs of an oil the oil change pours from gallons, no more than the
+ * engine takes — or null when this oil is priced by its litre tiers.
+ */
+export function pouredJugs(
+  items: readonly AutoLineItem[],
+  oilTypeId: string,
+  ctx: Pick<AutoLineContext, "oilTypes" | "tierCaps" | "gallonTiers" | "gallonOil">,
+): number | null {
+  const tiers = ctx.gallonTiers ?? [];
+  if (!ctx.gallonOil || !hasGallonTiers(tiers, oilTypeId)) return null;
+  if (ctx.gallonOil !== ANY_GALLON_OIL && ctx.gallonOil !== oilTypeId) return null;
+  let jugs = 0;
+  for (const it of items) {
+    if (!it.oil_type_id || !isTierOil(it)) continue;
+    const sameOil = it.oil_type_id === oilTypeId;
+    if (it.oil_container === "gallon") {
+      if (sameOil) jugs += Number(it.quantity) || 0;
+      continue;
+    }
+    // Pumped too: this oil is part bulk, or (no oil picked) the oil change is
+    // bulk and the jugs are only sold with it. Gear oil in litres doesn't count.
+    if (sameOil) return null;
+    if (ctx.gallonOil === ANY_GALLON_OIL && hasGallonTiers(tiers, it.oil_type_id)) return null;
+  }
+  if (jugs <= 0) return null;
+  const cap = Number(ctx.tierCaps?.get(oilTypeId));
+  const lpg = Number(ctx.oilTypes.find((o) => o.id === oilTypeId)?.litres_per_gallon);
+  if (cap > 0 && lpg > 0) jugs = Math.min(jugs, jugsFor(cap, lpg));
+  return Math.ceil(jugs - 1e-9);
+}
+
 /** The premium line this job should carry, or null when no oil reaches a tier. */
 export function tierPremiumFor(
   items: readonly AutoLineItem[],
-  ctx: Pick<AutoLineContext, "oilTypes" | "tiers" | "tierCaps">,
+  ctx: Pick<AutoLineContext, "oilTypes" | "tiers" | "tierCaps" | "gallonTiers" | "gallonOil">,
 ): { amount: number; description: string } | null {
   const parts: string[] = [];
   let amount = 0;
   for (const [oilTypeId, litres] of oilLitresByType(items, ctx.oilTypes, ctx.tierCaps)) {
+    const name = ctx.oilTypes.find((o) => o.id === oilTypeId)?.name ?? "Oil";
+    const jugs = pouredJugs(items, oilTypeId, ctx);
+    if (jugs != null) {
+      const byJugs = gallonTierFor(ctx.gallonTiers ?? [], oilTypeId, jugs);
+      const premium = Number(byJugs?.premium ?? 0) || 0;
+      if (!byJugs || premium <= 0) continue;
+      amount += premium;
+      parts.push(`${name} ${jugs} gal (${Number(byJugs.min_jugs)}+ ${GALLON_TIER_MARK})`);
+      continue;
+    }
     const tier = volumeTierFor(ctx.tiers, oilTypeId, litres);
     const premium = Number(tier?.premium ?? 0) || 0;
     if (!tier || premium <= 0) continue;
     amount += premium;
-    const name = ctx.oilTypes.find((o) => o.id === oilTypeId)?.name ?? "Oil";
     parts.push(`${name} ${fmtLitres(litres)} (${Number(tier.min_litres)} L+ tier)`);
   }
   if (amount <= 0) return null;

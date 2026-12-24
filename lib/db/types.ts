@@ -36,6 +36,9 @@ export interface Location {
   email: string | null;
   /** Business name printed on this location's invoices. Falls back to `name`. */
   invoice_name: string | null;
+  /** Legal company name, printed as the employer on pay stubs (0176). Falls
+   *  back to `invoice_name`. Missing before that migration. */
+  legal_name?: string | null;
   /** Fax number printed on this location's invoices. */
   fax: string | null;
   /** HST/GST registration number printed on this location's invoices. */
@@ -932,6 +935,14 @@ export interface VolumeTier {
   premium: number;
 }
 
+/** The premium on an oil change poured from gallons, by whole jugs (0175). */
+export interface GallonTier {
+  id: string;
+  oil_type_id: string;
+  min_jugs: number;
+  premium: number;
+}
+
 export interface ServiceCost {
   id: string;
   code: string;
@@ -1026,6 +1037,9 @@ export interface PartPackage {
   labor_selling_price: number;
   /** Optional description for the labor line; defaults to "Labor". */
   labor_description: string | null;
+  /** Added when the package is sold without an oil change ("Without service",
+   *  0176). Null / missing = one price, and the job form doesn't ask. */
+  without_service_extra?: number | null;
   /** When set and >= today, package uses locked_unit_price snapshots. */
   lock_until: string | null;
   /** Snapshot of labor_selling_price at lock time; null when unlocked. */

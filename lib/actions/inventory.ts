@@ -226,6 +226,8 @@ export interface InventoryOilRow {
   /** location_id -> gallon JUGS on hand (0173), kept apart from the litres above. */
   jugsByLocation: Record<string, number>;
   jugTotal: number;
+  /** location_id -> that shop's min / max in JUGS (0174). Only locations with one set. */
+  jugLimitsByLocation: Record<string, StockLimit>;
 }
 
 export interface OilInventoryData {
@@ -233,6 +235,8 @@ export interface OilInventoryData {
   oils: InventoryOilRow[];
   /** False until migration 0173 creates the gallon (jug) stock table. */
   jugs_supported: boolean;
+  /** False until migration 0174 creates the per-location jug thresholds. */
+  jug_limits_supported: boolean;
   /** False until migration 0151 creates the per-location threshold tables. */
   limits_supported: boolean;
 }
@@ -253,6 +257,7 @@ export async function listOilInventory(): Promise<OilInventoryData> {
     { data: stock, error: stockErr },
     { data: limits, error: limitErr },
     { data: jugs, error: jugErr },
+    { data: jugLimits, error: jugLimitErr },
   ] = await Promise.all([
     supabase.from("locations").select("id, name").eq("active", true).order("name"),
     supabase
@@ -265,12 +270,16 @@ export async function listOilInventory(): Promise<OilInventoryData> {
       .from("oil_location_limits")
       .select("oil_type_id, location_id, min_litres, max_litres"),
     supabase.from("oil_location_jugs").select("oil_type_id, location_id, qty"),
+    supabase
+      .from("oil_location_jug_limits")
+      .select("oil_type_id, location_id, min_jugs, max_jugs"),
   ]);
   if (locErr) throw locErr;
   if (oilErr) throw oilErr;
   if (stockErr) throw stockErr;
   // Before 0173 there is no jug table: the Oil gallons tab says so.
   if (jugErr && !isMissingRelation(jugErr)) throw jugErr;
+  if (jugLimitErr && !isMissingRelation(jugLimitErr)) throw jugLimitErr;
   // Same deploy-window fallback as listInventory: no table, no thresholds.
   if (limitErr && !isMissingRelation(limitErr)) throw limitErr;
 
@@ -282,6 +291,16 @@ export async function listOilInventory(): Promise<OilInventoryData> {
       max: l.max_litres != null ? Number(l.max_litres) : null,
     };
     limitsByOil.set(l.oil_type_id as string, slot);
+  }
+
+  const jugLimitsByOil = new Map<string, Record<string, StockLimit>>();
+  for (const l of jugLimits ?? []) {
+    const slot = jugLimitsByOil.get(l.oil_type_id as string) ?? {};
+    slot[l.location_id as string] = {
+      min: l.min_jugs != null ? Number(l.min_jugs) : null,
+      max: l.max_jugs != null ? Number(l.max_jugs) : null,
+    };
+    jugLimitsByOil.set(l.oil_type_id as string, slot);
   }
 
   const stockMap = new Map<string, number>();
@@ -322,10 +341,17 @@ export async function listOilInventory(): Promise<OilInventoryData> {
       limitsByLocation: limitsByOil.get(o.id) ?? {},
       jugsByLocation,
       jugTotal,
+      jugLimitsByLocation: jugLimitsByOil.get(o.id) ?? {},
     };
   });
 
-  return { locations, oils: oilRows, limits_supported: !limitErr, jugs_supported: !jugErr };
+  return {
+    locations,
+    oils: oilRows,
+    limits_supported: !limitErr,
+    jugs_supported: !jugErr,
+    jug_limits_supported: !jugLimitErr,
+  };
 }
 
 const SetOilStockInput = z.object({
@@ -403,6 +429,40 @@ export const setOilLocationLimits = wrapAction({
     );
     if (error) {
       if (isMissingRelation(error)) throw new Error(NEEDS_0151);
+      throw error;
+    }
+    revalidatePath("/inventory");
+    return { ok: true };
+  },
+});
+
+const SetOilJugLimitsInput = z
+  .object({ oil_type_id: uuidSchema, location_id: uuidSchema, min: limitValue, max: limitValue })
+  .refine((v) => v.min == null || v.max == null || v.min <= v.max, {
+    message: "Minimum can't be above maximum",
+  });
+
+// Min / max for gallon jugs (0174, client 2026-12-22), whole jugs.
+export const setOilLocationJugLimits = wrapAction({
+  schema: SetOilJugLimitsInput,
+  page: "inventory",
+  roles: ["owner", "co_owner"],
+  handler: async (input, profile): Promise<{ ok: true }> => {
+    const supabase = await createClient();
+    const { error } = await supabase.from("oil_location_jug_limits").upsert(
+      {
+        oil_type_id: input.oil_type_id,
+        location_id: input.location_id,
+        min_jugs: input.min == null ? null : Math.floor(input.min),
+        max_jugs: input.max == null ? null : Math.floor(input.max),
+        updated_by: profile.id,
+      },
+      { onConflict: "oil_type_id,location_id" },
+    );
+    if (error) {
+      if (isMissingRelation(error)) {
+        throw new Error("Gallon min / max needs migration 0174_oil_jug_limits.sql — apply it to the database, then try again.");
+      }
       throw error;
     }
     revalidatePath("/inventory");

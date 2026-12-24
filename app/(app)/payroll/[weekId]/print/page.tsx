@@ -49,7 +49,7 @@ export default async function PayrollPrintPage({
   const hidden = hiddenColumnsForPage(profile, "payroll");
   const show = (key: string) => !hidden.has(key);
 
-  const employer = week.location_invoice_name || settings.company_name;
+  const employer = week.location_legal_name || week.location_invoice_name || settings.company_name;
   const periodLabel = `${formatDate(week.week_start)} → ${formatDate(week.week_end)}`;
 
   const sum = (fn: (e: (typeof week.entries)[number]) => number) =>

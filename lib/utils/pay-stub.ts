@@ -23,6 +23,8 @@ export interface StubWeek {
   location_address: string | null;
   location_phone: string | null;
   location_invoice_name: string | null;
+  /** The shop's legal company name (0176) — the employer on the stub. */
+  location_legal_name: string | null;
   location_hst_number: string | null;
   entries: StubEntry[];
   payments: PayrollPayment[];
@@ -112,7 +114,6 @@ export interface PayStub {
   totalDeductions: { current: number; ytd: number };
   net: { current: number; ytd: number } | null;
   vacation: { current: number; ytd: number; ratePct: string | null } | null;
-  employerContributions: StubLine[];
   cashPaid: number;
   chequePortion: number;
   exemptions: string[];
@@ -140,7 +141,7 @@ const hrs = (h: number) => `${Math.round(h * 100) / 100}`;
 
 export function assemblePayStubs(args: {
   week: StubWeek;
-  /** app_settings.company_name — used when the shop has no invoice name. */
+  /** app_settings.company_name — used when the shop has no legal or invoice name. */
   companyName: string;
   /** These employees' entries up to this week (inclusive), from early enough
    *  to cover the tax year; each is counted in the year payYear gives it. */
@@ -233,26 +234,9 @@ export function assemblePayStubs(args: {
     );
     if (any(benefits)) deductions.push(benefits);
 
-    const employerContributions: StubLine[] = [];
-    if (show("benefits")) {
-      employerContributions.push(line("EI (employer)", entry.ei_employer, ytd((r) => n(r.ei_employer))));
-      employerContributions.push(
-        line(
-          "CPP (employer)",
-          n(entry.cpp_employer) + n(entry.cpp_employer2),
-          ytd((r) => n(r.cpp_employer) + n(r.cpp_employer2)),
-        ),
-      );
-      const wsib = line("WSIB", entry.wsib_employer, ytd((r) => n(r.wsib_employer)));
-      if (any(wsib)) employerContributions.push(wsib);
-      // Same column gate as the CSV export's employer_benefit.
-      const erBenefits = line(
-        "Benefits (employer)",
-        entry.benefit_employer_contribution,
-        ytd((r) => n(r.benefit_employer_contribution)),
-      );
-      if (any(erBenefits)) employerContributions.push(erBenefits);
-    }
+    // The employer's own share (EI, CPP, WSIB, benefits) is not on the stub: the
+    // employee sees only what they are paid and what is deducted (client
+    // 2026-12-23). The payroll register and CSV still have it.
 
     const payments: StubPayment[] = week.payments
       .filter((p) => p.employee_id === entry.employee_id)
@@ -272,7 +256,7 @@ export function assemblePayStubs(args: {
     return {
       entryId: entry.id,
       employer: {
-        name: week.location_invoice_name || companyName,
+        name: week.location_legal_name || week.location_invoice_name || companyName,
         location: week.location_name,
         address: week.location_address,
         phone: week.location_phone,
@@ -311,7 +295,6 @@ export function assemblePayStubs(args: {
                   : null,
           }
         : null,
-      employerContributions,
       cashPaid: n(entry.cash_total),
       chequePortion: n(entry.cheque_amount),
       exemptions: deductionExemptions(entry),

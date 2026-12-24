@@ -162,45 +162,42 @@ function AmountTable({
   lines,
   total,
   withHours = false,
-  compact = false,
 }: {
   heading: string;
   lines: StubLine[];
   total?: { label: string; current: number; ytd: number } | null;
   withHours?: boolean;
-  compact?: boolean;
 }) {
-  const text = compact ? styles.small : undefined;
   return (
     <View style={styles.table} wrap={false}>
       <View style={styles.headRow}>
-        <Text style={[styles.cell, styles.head, styles.desc, text ?? {}]}>{heading}</Text>
+        <Text style={[styles.cell, styles.head, styles.desc]}>{heading}</Text>
         {withHours && <Text style={[styles.cell, styles.head, styles.hours]}>Hours</Text>}
         {withHours && <Text style={[styles.cell, styles.head, styles.rate]}>Rate</Text>}
-        <Text style={[styles.cell, styles.head, styles.amt, text ?? {}]}>Current</Text>
-        <Text style={[styles.cellLast, styles.head, styles.amt, text ?? {}]}>Year to date</Text>
+        <Text style={[styles.cell, styles.head, styles.amt]}>Current</Text>
+        <Text style={[styles.cellLast, styles.head, styles.amt]}>Year to date</Text>
       </View>
       {lines.map((l, i) => {
         const last = i === lines.length - 1 && !total;
         return (
           <View key={l.label} style={last ? styles.rowLast : styles.row}>
-            <Text style={[styles.cell, styles.desc, text ?? {}]}>{l.label}</Text>
+            <Text style={[styles.cell, styles.desc]}>{l.label}</Text>
             {withHours && <Text style={[styles.cell, styles.hours]}>{l.hours ?? ""}</Text>}
             {withHours && (
               <Text style={[styles.cell, styles.rate]}>{l.rate != null ? formatMoney(l.rate) : ""}</Text>
             )}
-            <Text style={[styles.cell, styles.amt, text ?? {}]}>{amount(l.current)}</Text>
-            <Text style={[styles.cellLast, styles.amt, text ?? {}]}>{amount(l.ytd)}</Text>
+            <Text style={[styles.cell, styles.amt]}>{amount(l.current)}</Text>
+            <Text style={[styles.cellLast, styles.amt]}>{amount(l.ytd)}</Text>
           </View>
         );
       })}
       {total && (
         <View style={styles.totalRow}>
-          <Text style={[styles.cell, styles.bold, styles.desc, text ?? {}]}>{total.label}</Text>
+          <Text style={[styles.cell, styles.bold, styles.desc]}>{total.label}</Text>
           {withHours && <Text style={[styles.cell, styles.hours]} />}
           {withHours && <Text style={[styles.cell, styles.rate]} />}
-          <Text style={[styles.cell, styles.bold, styles.amt, text ?? {}]}>{formatMoney(total.current)}</Text>
-          <Text style={[styles.cellLast, styles.bold, styles.amt, text ?? {}]}>{formatMoney(total.ytd)}</Text>
+          <Text style={[styles.cell, styles.bold, styles.amt]}>{formatMoney(total.current)}</Text>
+          <Text style={[styles.cellLast, styles.bold, styles.amt]}>{formatMoney(total.ytd)}</Text>
         </View>
       )}
     </View>
@@ -284,7 +281,7 @@ function StubPage({ stub, printedAt }: { stub: PayStub; printedAt: string }) {
         total={stub.gross ? { label: "Gross earnings", ...stub.gross } : null}
       />
 
-      {/* ---------------- Deductions + employer | Net pay ---------------- */}
+      {/* ---------------- Deductions | Net pay ---------------- */}
       <View style={styles.twoCol}>
         <View style={styles.leftCol}>
           <AmountTable
@@ -292,9 +289,6 @@ function StubPage({ stub, printedAt }: { stub: PayStub; printedAt: string }) {
             lines={stub.deductions}
             total={{ label: "Total deductions", ...stub.totalDeductions }}
           />
-          {stub.employerContributions.length > 0 && (
-            <AmountTable heading="Employer contributions" lines={stub.employerContributions} compact />
-          )}
         </View>
 
         <View style={styles.rightCol}>

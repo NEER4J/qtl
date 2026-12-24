@@ -17,6 +17,7 @@ import {
   listOilGroups,
   listOilTypes,
   listPartCategories,
+  listGallonTiers,
   listVolumeTiers,
 } from "@/lib/actions/pricing";
 import { listActiveTechnicians } from "@/lib/actions/technicians";
@@ -45,6 +46,7 @@ export default async function EditSalesJobPage({
     oilGroups,
     technicians,
     volumeTiers,
+    gallonTiers,
     partCategories,
     greaseParts,
   ] = await Promise.all([
@@ -58,6 +60,7 @@ export default async function EditSalesJobPage({
     listActiveTechnicians(),
     // For the automatic tier premium and grease-only fee on the job.
     listVolumeTiers(),
+    listGallonTiers(),
     listPartCategories(),
     // What the free-grease offer gives, so it comes off inventory.
     listGreaseParts(),
@@ -102,6 +105,7 @@ export default async function EditSalesJobPage({
         hstRate={Number(settings.hst_rate)}
         dumpTruckSurcharge={Number(settings.dump_truck_surcharge ?? 0)}
         volumeTiers={volumeTiers}
+        gallonTiers={gallonTiers ?? undefined}
         greaseOnlyFee={Number(settings.grease_only_fee ?? 0)}
         mhswOilPerLitre={Number(settings.mhsw_oil_per_litre ?? 0)}
         mhswLines={settings.mhsw_oil_per_litre !== undefined}

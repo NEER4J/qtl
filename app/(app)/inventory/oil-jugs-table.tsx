@@ -3,6 +3,7 @@
 import { Badge } from "@/components/ui/badge";
 import { TableCell, TableHead } from "@/components/ui/table";
 import {
+  setOilLocationJugLimits,
   setOilLocationJugs,
   type InventoryOilRow,
   type OilInventoryData,
@@ -14,13 +15,16 @@ const matchesOil = (r: InventoryOilRow, q: string) =>
   r.code.toLowerCase().includes(q) || r.name.toLowerCase().includes(q);
 
 // Gallon JUGS per oil per location (0173) — counted apart from the bulk litres
-// on the Oils tab. Whole jugs only; no min / max here.
+// on the Oils tab. Whole jugs only, with each shop's own min / max (0174).
 export function OilJugsTable({
   data,
   canEdit,
+  canEditLimits = false,
 }: {
   data: OilInventoryData;
   canEdit: boolean;
+  /** Min/max thresholds are policy — owner/co_owner only (oil_location_jug_limits RLS). */
+  canEditLimits?: boolean;
 }) {
   if (!data.jugs_supported) {
     return (
@@ -36,7 +40,7 @@ export function OilJugsTable({
     ...o,
     qtyByLocation: o.jugsByLocation,
     total: o.jugTotal,
-    limitsByLocation: {},
+    limitsByLocation: o.jugLimitsByLocation,
   }));
 
   return (
@@ -44,8 +48,8 @@ export function OilJugsTable({
       rows={rows}
       locations={data.locations}
       canEdit={canEdit}
-      canEditLimits={false}
-      limitsSupported={false}
+      canEditLimits={canEditLimits}
+      limitsSupported={data.jug_limits_supported}
       noun="oils"
       totalLabel="Total (jugs)"
       searchPlaceholder="Search oil code or name…"
@@ -74,7 +78,9 @@ export function OilJugsTable({
       saveQty={(oil_type_id, location_id, qty) =>
         setOilLocationJugs({ oil_type_id, location_id, qty })
       }
-      saveLimits={async () => ({ ok: true })}
+      saveLimits={(oil_type_id, location_id, limit) =>
+        setOilLocationJugLimits({ oil_type_id, location_id, ...limit })
+      }
     />
   );
 }

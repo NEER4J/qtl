@@ -375,6 +375,23 @@ export const DeleteVolumeTierInput = z.object({
   id: z.string().uuid(),
 });
 
+/** Gallon tiers (0175) are saved as a whole set, for one oil or several. */
+export const SetGallonTiersInput = z.object({
+  oil_type_ids: z.array(z.string().uuid()).min(1, "Pick at least one oil").max(200),
+  tiers: z
+    .array(
+      z.object({
+        min_jugs: z.coerce.number().int("Whole gallons only").min(1, "Must be ≥ 1").max(999),
+        premium: z.coerce.number().min(0, "Must be ≥ 0").max(99999),
+      }),
+    )
+    .max(20)
+    .refine((rows) => new Set(rows.map((r) => r.min_jugs)).size === rows.length, {
+      message: "Two brackets start at the same number of gallons.",
+    }),
+});
+export type SetGallonTiersInput = z.infer<typeof SetGallonTiersInput>;
+
 // ============================================================================
 // engine_filters
 // ============================================================================
@@ -547,6 +564,10 @@ export const CreatePartPackageInput = z.object({
     .optional()
     .nullable()
     .transform((v) => (v == null || v === "" ? null : v)),
+  // Added when sold without an oil change (0176); null = one price.
+  without_service_extra: z
+    .union([z.coerce.number().min(0, "Must be ≥ 0").max(99999), z.null()])
+    .optional(),
   items: z
     .array(PartPackageItemInput)
     .min(1, "Add at least one item")

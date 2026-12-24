@@ -38,20 +38,22 @@ import {
 } from "@/lib/actions/customers";
 import { oilLabel } from "@/lib/utils/oil-labels";
 import { jugsFor } from "@/lib/utils/oil-rate";
-import { createVehicle, getCustomerVehicles, searchVehicles } from "@/lib/actions/vehicles";
+import { createVehicle, searchVehicles } from "@/lib/actions/vehicles";
 import { VehicleFormDialog } from "@/components/customers/vehicle-form-dialog";
-import { isVehicleFreeGreaseEligible, vehicleFreeGreaseUntil } from "@/lib/utils/free-grease";
+import { FREE_GREASE_NAME, type FreeGreaseOffer } from "@/lib/utils/free-grease";
 import { shortlistEngines } from "@/lib/utils/engine-match";
 import { isFreeOilChangeEligible } from "@/lib/utils/free-oil-change";
 import { costBucketFor } from "@/lib/utils/cost-bucket";
-import type { VolumeTierRow } from "@/lib/utils/oil-tier";
+import type { GallonTierRow, VolumeTierRow } from "@/lib/utils/oil-tier";
 import {
   autoCharges,
   reconcileAutoLines,
   splitExtraOil,
   swapInPlace,
+  ANY_GALLON_OIL,
   AUTO_FEES,
   AUTO_FEE_LABEL,
+  GALLON_TIER_MARK,
   type AutoFee,
   type AutoFeeWaivers,
   type AutoLineContext,
@@ -80,6 +82,7 @@ import { CustomerComboBox, prefetchPickerCustomers, type CustomerPick } from "./
 import { prefetchPickerParts } from "@/components/pricing/part-picker";
 import { prefetchPickerTransServices } from "@/components/pricing/trans-service-picker";
 import { getPickerPackages } from "./package-picker-button";
+import { VehicleNoteList, VehicleReviewDialog, vehicleNotes } from "./vehicle-review-dialog";
 import { PreviousPendingAlert } from "./previous-pending-alert";
 import {
   SalesLineItems,
@@ -179,6 +182,8 @@ export interface SalesJobFormProps {
   dumpTruckSurcharge: number;
   /** Volume tiers, for the automatic tier premium on oil lines. */
   volumeTiers?: VolumeTierRow[];
+  /** The same by whole gallons, for an oil change poured from gallons (0175). */
+  gallonTiers?: GallonTierRow[];
   /** Fee for a grease-only job (app setting; 0 = off). */
   greaseOnlyFee?: number;
   /** app_settings.mhsw_oil_per_litre — MHSW per litre of bulk oil (0169). */
@@ -220,6 +225,7 @@ const JOB_DATE_EDIT_ROLES: ReadonlySet<UserRole> = new Set([
 // SalesLineItems and re-run every hook that depends on these.
 const NO_OIL_GROUPS: OilGroup[] = [];
 const NO_TIERS: VolumeTierRow[] = [];
+const NO_GALLON_TIERS: GallonTierRow[] = [];
 const NO_CATEGORIES: { id: string; name: string; cost_bucket?: string | null }[] = [];
 const NO_GREASE_PARTS: GreasePartOption[] = [];
 
@@ -255,7 +261,7 @@ const isSoldOil = (it: LineItem) =>
 const isPlainOilLine = (it: LineItem) => Boolean(it.oil_type_id) && !it.is_extra_oil && it.oil_container !== "retail" && isSoldOil(it);
 
 /** Description prefix for the $0 line item that represents the free-grease offer. */
-const FREE_GREASE_LINE_DESC = "Free Grease (offer)";
+const FREE_GREASE_LINE_DESC = `${FREE_GREASE_NAME} (offer)`;
 
 /** The free-grease offer line — a $0 row carrying our label. */
 function isFreeGreaseLine(it: LineItem): boolean {
@@ -296,6 +302,7 @@ export function SalesJobForm({
   hstRate,
   dumpTruckSurcharge,
   volumeTiers = NO_TIERS,
+  gallonTiers = NO_GALLON_TIERS,
   greaseOnlyFee = 0,
   mhswOilPerLitre = 0,
   mhswLines = true,
@@ -338,8 +345,10 @@ export function SalesJobForm({
     { id: string; mode: PaymentMode; amount: string }[]
   >([]);
   const [storeCreditBalance, setStoreCreditBalance] = useState(0);
-  // The customer's vehicles that already had their free grease.
-  const [freeGreaseUsedIds, setFreeGreaseUsedIds] = useState<ReadonlySet<string>>(() => new Set());
+  // The open free grease of each of the customer's vehicles.
+  const [freeGreaseOffers, setFreeGreaseOffers] = useState<Record<string, FreeGreaseOffer>>({});
+  // The vehicle just picked, until staff close its pop-up (notes, free grease).
+  const [reviewVehicleId, setReviewVehicleId] = useState<string | null>(null);
   const [customerInvoices, setCustomerInvoices] = useState<
     Array<{ id: string; invoice_no: string; job_date: string }>
   >([]);
@@ -353,7 +362,7 @@ export function SalesJobForm({
   const loadCustomerContext = useCallback(
     (id: string) => {
       if (customerContextRef.current?.id !== id) {
-        const promise = getCustomerSaleContext(id, initial?.id);
+        const promise = getCustomerSaleContext(id, initial?.id, initial?.id ? initial.job_date : undefined);
         customerContextRef.current = { id, promise };
         // Never keep a failed request: the next caller retries.
         promise.catch(() => {
@@ -362,7 +371,7 @@ export function SalesJobForm({
       }
       return customerContextRef.current.promise;
     },
-    [initial?.id],
+    [initial?.id, initial?.job_date],
   );
 
   // Re-dating a saved invoice is manager/admin only; on a new job everyone
@@ -459,6 +468,8 @@ export function SalesJobForm({
       oilTypes,
       tiers: volumeTiers,
       tierCaps: tierCapsRef.current,
+      gallonTiers,
+      gallonOil: gallonOilRef.current,
       greaseOnlyFee,
       mhswOilPerLitre,
       mhswLines,
@@ -466,7 +477,7 @@ export function SalesJobForm({
       waived,
       bucketOf: (id) => (id ? bucketByCategory.get(id) ?? "other" : "other"),
     }),
-    [oilTypes, volumeTiers, greaseOnlyFee, mhswOilPerLitre, mhswLines, bucketByCategory],
+    [oilTypes, volumeTiers, gallonTiers, greaseOnlyFee, mhswOilPerLitre, mhswLines, bucketByCategory],
   );
 
   // The oil change's extra-oil rule, set further down once the engine and oil
@@ -476,6 +487,9 @@ export function SalesJobForm({
   // below with the rule. Independent of the retail price: with none set there
   // is no extra-oil line, and the tier must still stay on the capacity.
   const tierCapsRef = useRef<ReadonlyMap<string, number> | undefined>(undefined);
+  // The oil this oil change pours from gallons (priced by the gallon tiers), or
+  // null. Set below with the caps.
+  const gallonOilRef = useRef<string | null>(null);
   // A quantity box is mid-edit: extra oil is settled when it loses focus.
   const splitPendingRef = useRef(false);
 
@@ -662,6 +676,9 @@ export function SalesJobForm({
   // A job saved before the retail rule keeps its bulk-rate litres until
   // someone changes its oil-change picks — editing a line mustn't re-price it.
   const savedWithExtraOil = Boolean(initialItems?.some((it) => it.is_extra_oil));
+  const savedWithGallonTier = Boolean(
+    initialItems?.some((it) => it.auto_fee === "oil_tier_premium" && it.description.includes(GALLON_TIER_MARK)),
+  );
   const extraOilRule = useMemo<ExtraOilRule | null>(() => {
     if (!isOilChange || !engineTypeId || !oilTypeId || oilContainer !== "bulk") return null;
     if (ocPicksAsSaved && !savedWithExtraOil) return null;
@@ -684,12 +701,22 @@ export function SalesJobForm({
   tierCapsRef.current = useMemo(() => {
     if (!isOilChange || !engineTypeId || !oilTypeId) return undefined;
     // A job saved before the rule keeps its tier until its oil-change picks change.
-    if (ocPicksAsSaved && !savedWithExtraOil) return undefined;
+    if (ocPicksAsSaved && !savedWithExtraOil && !savedWithGallonTier) return undefined;
     const engine = engineTypes.find((e) => e.id === engineTypeId);
     const option = filterOptions.find((o) => o.id === engineOptionId);
     const capacity = Number(option?.oil_capacity_litres ?? engine?.oil_capacity_litres) || 0;
     return capacity > 0 ? new Map([[oilTypeId, capacity]]) : undefined;
-  }, [isOilChange, engineTypeId, engineOptionId, oilTypeId, engineTypes, filterOptions, ocPicksAsSaved, savedWithExtraOil]);
+  }, [isOilChange, engineTypeId, engineOptionId, oilTypeId, engineTypes, filterOptions, ocPicksAsSaved, savedWithExtraOil, savedWithGallonTier]);
+  // Gallon tiers are for an oil change poured from gallons. A job saved before
+  // them keeps its price: adding a part to an old invoice mustn't raise its oil.
+  gallonOilRef.current =
+    !isOilChange || (ocPicksAsSaved && !savedWithGallonTier)
+      ? null
+      : !oilTypeId
+        ? ANY_GALLON_OIL
+        : oilContainer === "bulk"
+          ? null
+          : oilTypeId;
 
   // A filter picked for one engine means nothing on another.
   useEffect(() => {
@@ -848,7 +875,7 @@ export function SalesJobForm({
 
   useEffect(() => {
     if (!customerId) {
-      setFreeGreaseUsedIds(new Set());
+      setFreeGreaseOffers({});
       setStoreCreditBalance(0);
       setCustomerInvoices([]);
       setCustomerOutstanding(null);
@@ -860,7 +887,7 @@ export function SalesJobForm({
     (async () => {
       const ctx = await loadCustomerContext(customerId);
       if (cancelled) return;
-      setFreeGreaseUsedIds(new Set(ctx.freeGreaseUsedVehicleIds ?? []));
+      setFreeGreaseOffers(ctx.freeGreaseOffers ?? {});
       setStoreCreditBalance(ctx.creditBalance);
       setCustomerOutstanding(ctx.outstanding);
       setCustomerInvoices(
@@ -926,6 +953,7 @@ export function SalesJobForm({
       dropFreeGrease();
     }
     setSelectedVehicle(v);
+    setReviewVehicleId(v?.id ?? null);
     form.setValue("vehicle_id", v?.id ?? null);
     form.setValue("license_plate", v?.license_plate ?? "");
     form.setValue("vin", v?.vin ?? "");
@@ -944,9 +972,12 @@ export function SalesJobForm({
   const handleVehicleSaved = async (v: Vehicle) => {
     // The shared context now holds an out-of-date vehicle list.
     customerContextRef.current = null;
-    const vs = selectedCustomer
-      ? await getCustomerVehicles(selectedCustomer.id)
-      : [v];
+    let vs = [v];
+    if (selectedCustomer) {
+      const ctx = await loadCustomerContext(selectedCustomer.id);
+      vs = ctx.vehicles;
+      setFreeGreaseOffers(ctx.freeGreaseOffers ?? {});
+    }
     setCustomerVehicles(vs);
     applyVehicle(vs.find((x) => x.id === v.id) ?? v);
   };
@@ -962,6 +993,20 @@ export function SalesJobForm({
           )
         : prev,
     );
+  };
+
+  /**
+   * Tick or untick the free-grease offer. It goes on the job as a real $0 line
+   * rather than a hidden flag: the grease shows on the job/invoice and comes
+   * off inventory, and a free-only job is a tangible $0 line (not an empty,
+   * bogus-outstanding invoice). Through the reconcile, with the NEW tick: a
+   * free-grease redemption never carries the grease-only fee.
+   */
+  const setFreeGrease = (v: boolean) => {
+    form.setValue("free_grease_applied", v);
+    const without = lineItems.filter((it) => !isFreeGreaseLine(it));
+    const part = greaseParts.find((g) => g.id === freeGreasePartId) ?? greaseParts[0];
+    handleLineItemsChange(v ? [...without, freeGreaseLine(part)] : without, { freeGrease: v });
   };
 
   /** Copy the customer's billing details onto the job. */
@@ -1020,6 +1065,7 @@ export function SalesJobForm({
 
     // Vehicles for the picker
     setCustomerVehicles(ctx.vehicles);
+    setFreeGreaseOffers(ctx.freeGreaseOffers ?? {});
     // A plate row in the picker names the truck; otherwise a lone vehicle.
     const norm = (p: string | null | undefined) => (p ?? "").replace(/[\s-]/g, "").toUpperCase();
     const byPlate = pick.plate
@@ -1034,6 +1080,7 @@ export function SalesJobForm({
     setAddingNewCustomer(false);
     setCustomerVehicles([]);
     setSelectedVehicle(null);
+    setReviewVehicleId(null);
     form.setValue("customer_id", null);
     form.setValue("vehicle_id", null);
     form.setValue("billing_name", "");
@@ -1297,6 +1344,13 @@ export function SalesJobForm({
     });
   };
 
+  const freeGreaseOffer = selectedVehicle ? freeGreaseOffers[selectedVehicle.id] ?? null : null;
+  const reviewNotes = useMemo(
+    () => vehicleNotes(selectedVehicle, selectedCustomer),
+    [selectedVehicle, selectedCustomer],
+  );
+  const reviewOffer = freeGreaseApplied ? null : freeGreaseOffer;
+
   const locationOptions = useMemo(
     () => locations.filter((l) => l.active),
     [locations],
@@ -1477,30 +1531,22 @@ export function SalesJobForm({
                   </div>
                 </div>
 
-                {/* Free grease banner — item #15 */}
-                {/* Free grease is per vehicle: once, in its first 30 days. */}
-                {selectedVehicle && isVehicleFreeGreaseEligible(selectedVehicle, freeGreaseUsedIds) && (
+                {/* The unit's notes stay in sight after the pop-up is closed. */}
+                {reviewNotes.length > 0 && (
+                  <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-100">
+                    <VehicleNoteList notes={reviewNotes} />
+                  </div>
+                )}
+
+                {/* Free grease: one per vehicle within 30 days of its oil change. */}
+                {selectedVehicle && (freeGreaseOffer || freeGreaseApplied) && (
                   <FreeGreaseBanner
-                    until={vehicleFreeGreaseUntil(selectedVehicle)}
+                    offer={freeGreaseOffer}
                     applied={form.watch("free_grease_applied")}
                     overrideReason={form.watch("free_grease_override_reason")}
                     greaseParts={greaseParts}
                     greasePartId={freeGreasePartId}
-                    onChangeApplied={(v) => {
-                      form.setValue("free_grease_applied", v);
-                      // Reflect the offer as a real $0 line item rather than a
-                      // hidden flag: the grease shows on the job/invoice and
-                      // comes off inventory, and a free-only job is a tangible
-                      // $0 line (not an empty, bogus-outstanding invoice).
-                      // Through the reconcile, with the NEW tick: a free-grease
-                      // redemption never carries the grease-only fee.
-                      const without = lineItems.filter((it) => !isFreeGreaseLine(it));
-                      const part = greaseParts.find((g) => g.id === freeGreasePartId) ?? greaseParts[0];
-                      handleLineItemsChange(
-                        v ? [...without, freeGreaseLine(part)] : without,
-                        { freeGrease: v },
-                      );
-                    }}
+                    onChangeApplied={setFreeGrease}
                     onChangeGreasePart={(id) => {
                       setFreeGreasePartId(id);
                       const current = lineItems.find(isFreeGreaseLine);
@@ -2075,6 +2121,7 @@ export function SalesJobForm({
                 oilTypes={oilTypes}
                 oilGroups={oilGroups}
                 oilChangeOilTypeId={isOilChange ? oilTypeId : null}
+                isOilChange={isOilChange}
               />
             </div>
             {waivedCharges.map((c) => (
@@ -2468,6 +2515,22 @@ export function SalesJobForm({
           </div>
         </form>
       </Form>
+      {/* Outside the form, so its keys (⌘/Ctrl+Enter saves) never reach it. */}
+      <VehicleReviewDialog
+        open={
+          selectedVehicle != null &&
+          reviewVehicleId === selectedVehicle.id &&
+          (reviewNotes.length > 0 || reviewOffer != null)
+        }
+        plate={selectedVehicle?.license_plate ?? ""}
+        notes={reviewNotes}
+        offer={reviewOffer}
+        onClose={() => setReviewVehicleId(null)}
+        onAddFreeGrease={() => {
+          setFreeGrease(true);
+          setReviewVehicleId(null);
+        }}
+      />
     </>
   );
 }
@@ -2498,7 +2561,7 @@ function ReadField({
 }
 
 function FreeGreaseBanner({
-  until,
+  offer,
   applied,
   overrideReason,
   greaseParts,
@@ -2507,7 +2570,8 @@ function FreeGreaseBanner({
   onChangeGreasePart,
   onChangeReason,
 }: {
-  until: string;
+  /** Null when the tick was saved on a job whose offer is no longer open. */
+  offer: FreeGreaseOffer | null;
   applied: boolean;
   overrideReason: string;
   greaseParts: GreasePartOption[];
@@ -2527,11 +2591,12 @@ function FreeGreaseBanner({
         />
         <div className="flex-1">
           <label htmlFor="free_grease_applied" className="block cursor-pointer text-sm font-medium text-emerald-900 dark:text-emerald-200">
-            Apply free-grease offer (eligible until {formatDate(until)})
+            {offer ? `Apply free grease (available until ${formatDate(offer.until)})` : "Free grease on this job"}
           </label>
           <p className="mt-1 text-xs text-emerald-800/80 dark:text-emerald-300/70">
-            This vehicle&apos;s first 30 days — free grease once. Tick to add the grease at
-            $0; set the quantity on its line. It comes off inventory like any other part.
+            {offer ? `Oil change on ${formatDate(offer.oil_change_date)}: one free grease within 30 days. ` : ""}
+            Tick to add the grease at $0; set the quantity on its line. It comes off inventory
+            like any other part.
           </p>
           {greaseParts.length > 1 && (
             <div className="mt-2 max-w-sm">

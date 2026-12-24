@@ -50,7 +50,7 @@ export default async function PortalLayout({ children }: { children: ReactNode }
       </header>
       <main className="flex-1 max-w-5xl mx-auto w-full px-4 py-6">{children}</main>
       <footer className="border-t text-xs text-muted-foreground text-center py-3">
-        © Quick Truck Lube & Oil Ltd.
+        © Quick Truck Lube
       </footer>
     </div>
   );

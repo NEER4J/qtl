@@ -4,15 +4,20 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { PageHelp } from "@/components/help/page-help";
 import { requirePage } from "@/lib/auth/require";
-import { listAllOilTypes, listVolumeTiers } from "@/lib/actions/pricing";
+import { listAllOilTypes, listGallonTiers, listVolumeTiers } from "@/lib/actions/pricing";
 
+import { SetAllGallonTiers } from "./set-all-gallon-tiers";
 import { VolumeTiersByOil } from "./volume-tiers-by-oil";
 
 export const dynamic = "force-dynamic";
 
 export default async function VolumeTiersPage() {
   await requirePage("settings_pricing_volume_tiers");
-  const [oilTypes, tiers] = await Promise.all([listAllOilTypes(), listVolumeTiers()]);
+  const [oilTypes, tiers, gallonTiers] = await Promise.all([
+    listAllOilTypes(),
+    listVolumeTiers(),
+    listGallonTiers(),
+  ]);
 
   const tiersByOil = new Map<string, typeof tiers>();
   for (const t of tiers) {
@@ -23,11 +28,17 @@ export default async function VolumeTiersPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Volume tiers</h1>
-        <p className="text-sm text-muted-foreground">
-          Flat premiums added to oil-change prices based on engine oil capacity, per oil type.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Volume tiers</h1>
+          <p className="text-sm text-muted-foreground">
+            Flat premiums added to an oil change, per oil type: by litres for bulk, by whole gallons
+            when it is poured from gallons.
+          </p>
+        </div>
+        {gallonTiers && (
+          <SetAllGallonTiers oils={oilTypes.filter((o) => o.active && o.is_engine_oil)} />
+        )}
       </div>
 
       <PageHelp id="settings-pricing-volume-tiers">
@@ -41,6 +52,13 @@ export default async function VolumeTiersPage() {
           <li>Higher-grade oils (synthetic) typically carry higher premiums — define them per oil type.</li>
           <li>Delete a tier to remove it. No active/inactive flag — tiers are simple lookup rows.</li>
         </ul>
+        <p>
+          <strong>Gallon tiers</strong> work the same way by whole gallons, because gallons are poured by
+          hand. They apply to an oil change whose container is Gallon: 1–5 gallons one premium, 6–10 the
+          next, and so on. <strong>Gallon tiers for all oils</strong> saves one set on every oil you tick.
+          An oil with no gallon tiers uses its litre tiers. Gallons sold without an oil change are not
+          charged the gallon tier, and jobs already saved keep their price.
+        </p>
       </PageHelp>
 
       {oilTypes.length === 0 ? (
@@ -60,6 +78,7 @@ export default async function VolumeTiersPage() {
               key={oil.id}
               oilType={oil}
               tiers={tiersByOil.get(oil.id) ?? []}
+              gallonTiers={gallonTiers?.filter((t) => t.oil_type_id === oil.id) ?? null}
             />
           ))}
         </div>

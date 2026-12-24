@@ -34,6 +34,7 @@ type FormValues = {
   active: boolean;
   labor_selling_price: string;
   labor_description: string;
+  without_service_extra: string;
 };
 const blank: FormValues = {
   name: "",
@@ -41,6 +42,7 @@ const blank: FormValues = {
   active: true,
   labor_selling_price: "0",
   labor_description: "",
+  without_service_extra: "",
 };
 
 export function PartPackageFormDialog({
@@ -68,6 +70,8 @@ export function PartPackageFormDialog({
         active: pkg.active,
         labor_selling_price: String(pkg.labor_selling_price ?? 0),
         labor_description: pkg.labor_description ?? "",
+        without_service_extra:
+          pkg.without_service_extra == null ? "" : String(Number(pkg.without_service_extra)),
       });
       setItems(
         pkg.items
@@ -133,6 +137,8 @@ export function PartPackageFormDialog({
       labor_selling_price: Number(values.labor_selling_price) || 0,
       labor_description:
         values.labor_description.trim() === "" ? null : values.labor_description.trim(),
+      without_service_extra:
+        values.without_service_extra.trim() === "" ? null : Number(values.without_service_extra),
       items: items.map((it) => {
         const trimmed = it.unit_price.trim();
         return {
@@ -158,7 +164,8 @@ export function PartPackageFormDialog({
               k === "description" ||
               k === "active" ||
               k === "labor_selling_price" ||
-              k === "labor_description"
+              k === "labor_description" ||
+              k === "without_service_extra"
             ) {
               form.setError(k as keyof FormValues, { message: v.join(", ") });
             } else if (k.startsWith("items")) {
@@ -246,6 +253,28 @@ export function PartPackageFormDialog({
                   )}
                 />
               </div>
+            </div>
+
+            <div className="space-y-2 rounded-md border bg-muted/20 p-3">
+              <p className="text-sm font-medium">With / without service</p>
+              <p className="text-xs text-muted-foreground">
+                The package price is the &quot;with service&quot; price (done together with an oil
+                change). Enter how much more it costs without one, e.g. 5. When you add the package
+                to a job you then pick With or Without Service. Leave it blank for one price.
+              </p>
+              <FormField
+                control={form.control}
+                name="without_service_extra"
+                render={({ field }) => (
+                  <FormItem className="sm:w-1/2 sm:pr-1.5">
+                    <FormLabel>Extra without service ($)</FormLabel>
+                    <FormControl>
+                      <Input type="number" min="0" step="0.01" placeholder="One price" {...field} />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
             </div>
 
             <div className="space-y-2">

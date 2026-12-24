@@ -446,6 +446,8 @@ export interface PayrollWeekDetail extends PayrollWeek {
   location_address: string | null;
   location_phone: string | null;
   location_invoice_name: string | null;
+  /** Legal company name for pay stubs (0176); null = use the invoice name. */
+  location_legal_name: string | null;
   /** HST/GST registration — the business number on the pay stub. */
   location_hst_number: string | null;
   /** The week's default pay date (0158); null before that migration. */
@@ -469,7 +471,8 @@ export async function getPayrollWeek(weekId: string): Promise<PayrollWeekDetail 
 
   const { data: week, error: weekErr } = await supabase
     .from("payroll_weeks")
-    .select("*, locations(name, code, address, phone, invoice_name, hst_number)")
+    // locations(*): legal_name can't be named until migration 0176 adds it.
+    .select("*, locations(*)")
     .eq("id", weekId)
     .single();
   if (weekErr || !week) return null;
@@ -495,6 +498,7 @@ export async function getPayrollWeek(weekId: string): Promise<PayrollWeekDetail 
       address: string | null;
       phone: string | null;
       invoice_name: string | null;
+      legal_name?: string | null;
       hst_number: string | null;
     };
   }).locations;
@@ -506,6 +510,7 @@ export async function getPayrollWeek(weekId: string): Promise<PayrollWeekDetail 
     location_address: loc?.address ?? null,
     location_phone: loc?.phone ?? null,
     location_invoice_name: loc?.invoice_name ?? null,
+    location_legal_name: loc?.legal_name ?? null,
     location_hst_number: loc?.hst_number ?? null,
     pay_date: (week as { pay_date?: string | null }).pay_date ?? null,
     entries: ((entries ?? []) as unknown[]).map((e) => {

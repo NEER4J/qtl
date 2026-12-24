@@ -234,6 +234,11 @@ export function PartPackagesTable({
                       )}
                       <TableCell className="text-right tabular-nums align-top font-medium">
                         {formatMoney(list)}
+                        {Number(p.without_service_extra) > 0 && (
+                          <p className="text-[10px] font-normal text-muted-foreground whitespace-nowrap">
+                            {formatMoney(list + Number(p.without_service_extra))} without service
+                          </p>
+                        )}
                       </TableCell>
                       {isOwner && (
                         <TableCell className="text-right tabular-nums align-top">

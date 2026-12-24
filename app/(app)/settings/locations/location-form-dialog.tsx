@@ -57,6 +57,7 @@ export function LocationFormDialog({
       phone: "",
       email: "",
       invoice_name: "",
+      legal_name: "",
       fax: "",
       hst_number: "",
       active: true,
@@ -72,6 +73,7 @@ export function LocationFormDialog({
         phone: location.phone ?? "",
         email: location.email ?? "",
         invoice_name: location.invoice_name ?? "",
+        legal_name: location.legal_name ?? "",
         fax: location.fax ?? "",
         hst_number: location.hst_number ?? "",
         active: location.active,
@@ -84,6 +86,7 @@ export function LocationFormDialog({
         phone: "",
         email: "",
         invoice_name: "",
+        legal_name: "",
         fax: "",
         hst_number: "",
         active: true,
@@ -124,7 +127,7 @@ export function LocationFormDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{mode === "create" ? "New location" : "Edit location"}</DialogTitle>
           <DialogDescription>
@@ -250,6 +253,27 @@ export function LocationFormDialog({
                   )}
                 />
               </div>
+            </div>
+
+            <div className="space-y-4 rounded-md border p-3">
+              <p className="text-sm font-medium">Payroll</p>
+              <FormField
+                control={form.control}
+                name="legal_name"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Legal company name on pay stubs</FormLabel>
+                    <FormControl>
+                      <Input placeholder="1234567 Ontario Inc." {...field} value={field.value ?? ""} />
+                    </FormControl>
+                    <FormDescription>
+                      Printed as the employer on this location&apos;s pay stubs and payroll register.
+                      Blank uses the business name on invoices.
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
             </div>
 
             <DialogFooter>

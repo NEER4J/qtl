@@ -23,6 +23,14 @@ import { getCustomerCreditBalance } from "@/lib/actions/customer-credit-ledger";
 import { getCustomerVehicles } from "@/lib/actions/vehicles";
 import { digitsOnly } from "@/lib/utils/phone";
 import { orFilterValue } from "@/lib/utils/parts-search";
+import {
+  FREE_GREASE_DAYS,
+  freeGreaseOffers,
+  isFreeGreaseItem,
+  type FreeGreaseJob,
+  type FreeGreaseOffer,
+} from "@/lib/utils/free-grease";
+import { ISO_DATE_RE, addDaysISO, todayISO } from "@/lib/utils/tz";
 
 // Live "this name already exists" check for the customer form. Matches on
 // billing_name OR last_or_company (contains, case-insensitive).
@@ -731,61 +739,92 @@ export interface CustomerSaleContext {
   creditBalance: number;
   invoiceRefs: Pick<SalesJob, "id" | "invoice_no" | "job_date">[];
   outstanding: CustomerOutstanding;
-  /** Vehicles that already had their free grease (lib/utils/free-grease.ts). */
-  freeGreaseUsedVehicleIds: string[];
+  /** Open free grease by vehicle id (lib/utils/free-grease.ts). */
+  freeGreaseOffers: Record<string, FreeGreaseOffer>;
 }
 
 export async function getCustomerSaleContext(
   customerId: string,
   /** The job being edited: its own ledger rows don't count as credit. */
   excludeJobId?: string,
+  /** That job's date: its offers are the ones open on that day. */
+  asOf?: string,
 ): Promise<CustomerSaleContext> {
   const supabase = await createClient();
   const vehiclesPromise = getCustomerVehicles(customerId);
-  const [customer, vehicles, creditBalance, invoiceRefs, outstanding, freeGreaseUsedVehicleIds] =
+  const [customer, vehicles, creditBalance, invoiceRefs, outstanding, freeGreaseOffers] =
     await Promise.all([
       getCustomer(customerId),
       vehiclesPromise,
       getCustomerCreditBalance(supabase, customerId, excludeJobId),
       listCustomerInvoiceRefs(customerId, 30),
       getCustomerOutstanding(customerId),
-      vehiclesPromise.then((vs) => listFreeGreaseUsedVehicleIds(vs.map((v) => v.id), excludeJobId)),
+      vehiclesPromise.then((vs) => listFreeGreaseOffers(vs.map((v) => v.id), excludeJobId, asOf)),
     ]);
-  return { customer, vehicles, creditBalance, invoiceRefs, outstanding, freeGreaseUsedVehicleIds };
+  return { customer, vehicles, creditBalance, invoiceRefs, outstanding, freeGreaseOffers };
 }
 
 const FREE_GREASE_ID_BATCH = 150;
 
 /**
- * Which of these vehicles already redeemed free grease — by vehicle, not
- * customer, so a truck moved to a renamed customer keeps its history. The job
- * being edited doesn't count against its own vehicle.
+ * The open free grease of each of these vehicles: an oil change in the last 30
+ * days with no free grease given since (lib/utils/free-grease.ts). By vehicle,
+ * not customer, so a truck moved to a renamed customer keeps its history. The
+ * job being edited doesn't count, and `asOf` (its date) replaces today.
  *
- * Read past row security: a redemption at another shop still counts, and a
- * shop's staff can't see that shop's jobs. Only the vehicle ids leave here.
+ * Read past row security: an oil change or a free grease at another shop still
+ * counts, and a shop's staff can't see that shop's jobs. Only the vehicle ids
+ * and the two dates leave here.
  */
-export async function listFreeGreaseUsedVehicleIds(
+export async function listFreeGreaseOffers(
   vehicleIds: string[],
   excludeJobId?: string,
-): Promise<string[]> {
-  if (vehicleIds.length === 0) return [];
+  asOf?: string,
+): Promise<Record<string, FreeGreaseOffer>> {
+  if (vehicleIds.length === 0) return {};
   await requireProfile();
+  const day = asOf && ISO_DATE_RE.test(asOf) ? asOf : todayISO();
   const admin = createAdminClient();
-  const used = new Set<string>();
+
+  type JobRow = {
+    vehicle_id: string;
+    job_date: string;
+    service_types: { code: string } | { code: string }[] | null;
+    sales_job_items: { description: string | null; package_label: string | null }[] | null;
+  };
+  const batches: string[][] = [];
   // Batches keep the id list inside the URL for a large fleet.
   for (let i = 0; i < vehicleIds.length; i += FREE_GREASE_ID_BATCH) {
-    let query = admin
-      .from("sales_jobs")
-      .select("vehicle_id")
-      .in("vehicle_id", vehicleIds.slice(i, i + FREE_GREASE_ID_BATCH))
-      .eq("free_grease_applied", true)
-      .is("deactivated_at", null);
-    if (excludeJobId) query = query.neq("id", excludeJobId);
-    const { data, error } = await query;
-    if (error) throw error;
-    for (const r of (data ?? []) as { vehicle_id: string }[]) used.add(r.vehicle_id);
+    batches.push(vehicleIds.slice(i, i + FREE_GREASE_ID_BATCH));
   }
-  return [...used];
+  const results = await Promise.all(
+    batches.map((ids) => {
+      let query = admin
+        .from("sales_jobs")
+        .select(
+          "vehicle_id, job_date, service_types:service_type_id(code), sales_job_items(description, package_label)",
+        )
+        .in("vehicle_id", ids)
+        .gte("job_date", addDaysISO(day, -FREE_GREASE_DAYS))
+        .is("deactivated_at", null);
+      if (excludeJobId) query = query.neq("id", excludeJobId);
+      return query;
+    }),
+  );
+  const jobs: FreeGreaseJob[] = [];
+  for (const { data, error } of results) {
+    if (error) throw error;
+    for (const r of (data ?? []) as unknown as JobRow[]) {
+      const code = (Array.isArray(r.service_types) ? r.service_types[0] : r.service_types)?.code;
+      jobs.push({
+        vehicle_id: r.vehicle_id,
+        job_date: r.job_date,
+        is_oil_change: code === "OC",
+        gave_free_grease: code === "FG" || (r.sales_job_items ?? []).some(isFreeGreaseItem),
+      });
+    }
+  }
+  return freeGreaseOffers(jobs, day);
 }
 
 // ----------------------------------------------------------------------------
